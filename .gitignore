@@ -35,3 +35,7 @@ ray_results/
 # Windows download metadata (NTFS alternate data streams copied through WSL)
 *:Zone.Identifier
 .playwright-mcp/
+
+# Replay bundle (35 episodes + test log), distributed separately from git
+/orbitguard_replay_bundle/
+/orbitguard_replay_bundle.tar.gz

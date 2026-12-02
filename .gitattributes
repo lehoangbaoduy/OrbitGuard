@@ -1,0 +1,13 @@
+# Text files are stored and checked out with LF endings, so a checkout copied through Windows cannot
+# break the shell scripts or the vendored-asset hashes with CRLF.
+* text=auto eol=lf
+
+# The frozen TLE snapshot was committed with CRLF and is part of the run config digest: never convert it.
+data/TLE_snapshot_53deg_shell.csv -text
+
+*.png binary
+*.jpg binary
+*.pdf binary
+*.woff2 binary
+*.npz binary
+*.gz binary
