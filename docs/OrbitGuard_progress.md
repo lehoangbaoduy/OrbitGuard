@@ -20,7 +20,14 @@ Every table below adds an **"Agent coverage"** column: whether the implementing 
 
 ---
 
-## 0b. Status snapshot — 2026-10-06, updated 2026-11-03 and 2026-11-04 (read this first)
+## 0b. Status snapshot — 2026-10-06, updated 2026-11-03, 2026-11-04 and 2026-12-01 (read this first)
+
+**Update 2026-12-01: `main` brought up to date, final report added.** The 2026-11-04 note below ("`main` is left as it is") is superseded.
+- **Merge:** `main` had stopped at Phase 3 (`7c26a9d`, 2026-10-13) and had split from this branch on 2026-09-30: both built Phase 3 separately (`main` merged the teammate Part C branch `phase3-reward-training` on 2026-10-12; this branch implemented Parts B and C itself on 2026-10-01 and built every later phase on them). `main` was merged in keeping this branch's tree (`git merge -s ours`), so `main`'s history, including the teammate's Part C commits, is preserved, while the code is exactly what produced the results in §0c.
+- **Report:** `report/` holds the midterm report as it was on `main` (`orbitguard_report.tex`, `IEEE_OrbitGuard.pdf`) and the final report (`orbitguard_final_report.tex`) with its figures and their generator (`report/figures/make_figures.py`, which reads the replay bundle's test log). The final report has not been compiled in this environment (no LaTeX installed).
+- **Replay UI:** the tabs are renamed NO AVOIDANCE / UNTRAINED AI / TRAINED AI, a fuel-alert callout is added, and leaving the shield-off-only NO AVOIDANCE tab restores the shield to ON where the next policy has it. Presentation only: no recorded trace or result changes.
+- **Line endings:** a copy of this checkout through Windows had converted 285 files to CRLF, which broke the two shell scripts (`$'do\r'`) and the vendored-Plotly hash test (20 failures). The files were restored to LF and a `.gitattributes` now keeps text files LF; `data/TLE_snapshot_53deg_shell.csv`, committed with CRLF and part of the run config digest, is marked `-text` so it is never converted.
+- **Tests:** 1728 passed, 1 skipped, with the `viz` extra; ruff clean.
 
 **Update 2026-11-04 (evening): the project is complete on this branch** (the last Phase 0 exit criterion, every member can state the MVP scope, confirmed met by the team). What the team decided and what followed:
 - **Sign-offs:** Astro signed off the provisional physics choices (Q1–Q8, Q29–Q31, Q36, Q44–Q47; §3) with no change. Team roles and the PRD acknowledgement are confirmed; the OSC allocation was not needed (all compute ran locally). PRD §44 boxes ticked accordingly, plus "shifts run zero-shot" and "any result that looked off was rerun and confirmed".
