@@ -1,10 +1,11 @@
-"""The summary strip (design: five cells, BEFORE/AFTER bars on one shared scale), server-rendered from the payload.
+"""The summary strip (design: five cells, UNTRAINED/TRAINED bars on one shared scale), server-rendered from the payload.
 
 Every number is a recorded episode total from the payload (`summary`, `strip`); the running value at the current step
 is filled in by the JS stage into the empty `og-strip-run-*` spans. Missing data is shown as missing: the Shield cell
-is "—" when the shield was off (never 0), and a policy without a recorded counterpart has no bar. When the do-nothing
-lane exists, a third row (NOTHING) shows its totals on the same scale; it was recorded shield-off, so its Shield bar
-says "shield off" whichever shield is selected (or "no trace recorded" when this scenario has no do-nothing episode).
+is "—" when the shield was off (never 0), and a policy without a recorded counterpart has no bar. When the
+NO AVOIDANCE (do-nothing) lane exists, its row comes first and shows its totals on the same scale; it was recorded
+shield-off, so its Shield bar says "shield off" whichever shield is selected (or "no trace recorded" when this
+scenario has no do-nothing episode).
 """
 
 from __future__ import annotations
@@ -35,7 +36,8 @@ _FORMATS: dict[str, Callable[[float], str]] = {
     "collisions": lambda v: str(int(v)),
     "mean_deviation": lambda v: f"{v:.3f}",
 }
-_POLICY_ROWS = (("before", "BEFORE"), ("after", "AFTER"), ("nothing", "NOTHING"))
+# Story order, matching the tabs: NO AVOIDANCE, UNTRAINED, TRAINED (keys stay before/after/nothing, the payload's).
+_POLICY_ROWS = (("nothing", "NO AVOID."), ("before", "UNTRAINED"), ("after", "TRAINED"))
 _ACTIVE_ROW = {"untrained": "before", "trained": "after", "no_maneuver": "nothing"}
 _SHIELD_OFF_ROWS = {"nothing"}  # rows whose episode always ran without the shield
 

@@ -57,6 +57,28 @@ def test_all_empty_step_is_none_when_tanks_never_run_dry():
     assert fleet_fuel(shielded_trace()).all_empty_step is None
 
 
+def test_half_spent_step_is_the_first_frame_with_half_the_usable_fuel_gone():
+    fuel = fleet_fuel(depletion_trace())
+    half = int(np.nonzero(fuel.total_mps <= 0.5 * fuel.total_budget_mps)[0][0])
+    assert fuel.half_spent_step == half and fuel.total_mps[half - 1] > 0.5 * fuel.total_budget_mps
+    for make in (shielded_trace, capability_trace):  # never spends half: no half-spent step
+        assert fleet_fuel(make()).half_spent_step is None
+
+
+def test_half_spent_step_counts_only_usable_fuel_not_what_an_offline_thruster_holds():
+    trace = capability_trace()  # satellite 3's thruster is offline
+    usable = np.asarray(trace.maneuver_enabled, dtype=bool)
+    remaining = trace.remaining_dv_mps.copy()
+    frames = remaining.shape[0]
+    drain = 1.0 - np.arange(frames)[:, None] / (frames - 1)  # usable tanks drain linearly to zero; offline fuel stays
+    remaining[:, usable] = remaining[0, usable] * drain
+    fuel = fleet_fuel(dataclasses.replace(trace, remaining_dv_mps=remaining))
+
+    usable_half = int(np.nonzero(remaining[:, usable].sum(axis=1) <= 0.5 * remaining[0, usable].sum())[0][0])
+    all_half = int(np.nonzero(remaining.sum(axis=1) <= 0.5 * remaining[0].sum())[0][0])
+    assert fuel.half_spent_step == usable_half and usable_half < all_half
+
+
 def test_offline_thrusters_are_not_counted_as_usable_or_empty():
     trace = capability_trace()
     fuel = fleet_fuel(trace)
@@ -199,18 +221,18 @@ def test_default_start_step_falls_back_to_first_key_step_then_zero():
 
 
 # ------------------------------------------------------------ comparison copy
-def test_before_tab_note_states_how_many_times_after():
-    assert comparison_note("untrained", 30.0, 3.0) == "10× after"
-    assert comparison_note("untrained", 7.0, 2.0) == "3.5× after"
+def test_untrained_tab_note_states_how_many_times_trained():
+    assert comparison_note("untrained", 30.0, 3.0) == "10× trained"
+    assert comparison_note("untrained", 7.0, 2.0) == "3.5× trained"
 
 
-def test_after_tab_note_states_the_percent_less_than_before():
-    assert comparison_note("trained", 3.0, 30.0) == "90% less than before"
+def test_trained_tab_note_states_the_percent_less_than_untrained():
+    assert comparison_note("trained", 3.0, 30.0) == "90% less than untrained"
 
 
-def test_after_tab_note_is_honest_when_after_is_worse_or_equal():
-    assert comparison_note("trained", 45.0, 30.0) == "50% more than before"
-    assert comparison_note("trained", 30.0, 30.0) == "same as before"
+def test_trained_tab_note_is_honest_when_trained_is_worse_or_equal():
+    assert comparison_note("trained", 45.0, 30.0) == "50% more than untrained"
+    assert comparison_note("trained", 30.0, 30.0) == "same as untrained"
 
 
 @pytest.mark.parametrize("policy,value,other", [("trained", 5.0, 0.0), ("untrained", 5.0, 0.0), ("trained", None, 3.0),

@@ -9,6 +9,7 @@ import numpy as np
 from orbit_guard.visualization.replay import EpisodeTrace
 
 EMPTY_EPS_MPS = 1e-9
+HALF_SPENT_FRACTION = 0.5  # `half_spent_step`: the first frame by which this share of the usable delta-v was spent
 
 
 @dataclass(frozen=True)
@@ -21,6 +22,7 @@ class FleetFuel:
     empty_count: np.ndarray  # (T+1,) number of empty usable tanks
     usable_count: int  # satellites whose thrusters work (offline ones hold fuel they can never use)
     all_empty_step: int | None  # first step at which every usable tank is empty
+    half_spent_step: int | None  # first step by which half of the usable starting delta-v had been spent
 
 
 def fleet_fuel(trace: EpisodeTrace) -> FleetFuel:
@@ -30,13 +32,17 @@ def fleet_fuel(trace: EpisodeTrace) -> FleetFuel:
     empty_count = empty.sum(axis=1).astype(np.int32)
     usable_count = int(usable.sum())
     full = np.nonzero(empty_count == usable_count)[0] if usable_count else np.array([], dtype=int)
+    total = remaining[:, usable].sum(axis=1)
+    budget = float(remaining[0][usable].sum())
+    half = np.nonzero(total <= (1.0 - HALF_SPENT_FRACTION) * budget)[0] if budget > 0 else np.array([], dtype=int)
     return FleetFuel(
         budget_mps=remaining[0].copy(),
-        total_mps=remaining[:, usable].sum(axis=1),
-        total_budget_mps=float(remaining[0][usable].sum()),
+        total_mps=total,
+        total_budget_mps=budget,
         stranded_mps=float(remaining[0][~usable].sum()),
         empty=empty,
         empty_count=empty_count,
         usable_count=usable_count,
         all_empty_step=int(full[0]) if full.size else None,
+        half_spent_step=int(half[0]) if half.size else None,
     )

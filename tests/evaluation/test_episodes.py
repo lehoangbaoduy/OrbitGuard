@@ -96,10 +96,10 @@ def test_availability_marks_missing_combinations_as_false(directory):
     assert availability[("no_maneuver", False)] is False  # exists for another scenario, not this one
 
 
-def test_before_and_after_are_always_offered_and_baselines_come_from_the_data(directory):
+def test_untrained_and_trained_are_always_offered_and_baselines_come_from_the_data(directory):
     index = discover_episodes(directory)
 
-    assert index.policies() == ("untrained", "trained", "no_maneuver")  # EC-03: a missing BEFORE is disabled, not absent
+    assert index.policies() == ("no_maneuver", "untrained", "trained")  # EC-03: a missing UNTRAINED is disabled, not absent; NO AVOIDANCE leads
     assert index.availability("normal:0")[("untrained", True)] is False
 
 

@@ -1,8 +1,9 @@
-"""The do-nothing lane of the replay app (2026-11-04): the `no_maneuver` baseline shown beside BEFORE/AFTER training.
+"""The NO AVOIDANCE (do-nothing) lane of the replay app: the `no_maneuver` baseline shown beside UNTRAINED/TRAINED.
 
 The baseline is the evaluated `no_maneuver` model, so it is recorded with the shield off only. The lane must stay
-reachable while the shield is ON (a click switches to the shield setting it has), it gets its own name, and the
-summary strip gains a third bar row so its totals sit on the same scale as BEFORE and AFTER, whatever the shield.
+reachable while the shield is ON (a click switches to the shield setting it has), it gets its own name and leads the
+tabs (NO AVOIDANCE -> UNTRAINED AI -> TRAINED AI), leaving it brings the shield back ON (its OFF was forced, not
+chosen), and the summary strip gains a first bar row so its totals sit on the same scale, whatever the shield.
 """
 
 from __future__ import annotations
@@ -79,6 +80,45 @@ def test_a_policy_recorded_at_the_current_shield_keeps_the_shield():
     assert resolve_selection(_with_nothing(), current, policy="trained") == Selection("normal:5", "trained", False)
 
 
+def test_leaving_no_avoidance_brings_the_shield_back_on_because_its_shield_off_was_forced():
+    current = Selection("normal:5", "no_maneuver", False)  # recorded shield-off only: the viewer did not choose OFF
+
+    assert resolve_selection(_with_nothing(), current, policy="trained") == Selection("normal:5", "trained", True)
+    assert resolve_selection(_with_nothing(), current, policy="untrained") == Selection("normal:5", "untrained", True)
+
+
+def test_leaving_no_avoidance_stays_shield_off_when_the_next_policy_has_no_shield_on_trace():
+    index = _index(("normal", 5, "trained", False), ("normal", 5, "no_maneuver", False))
+
+    assert resolve_selection(index, Selection("normal:5", "no_maneuver", False), policy="trained") == Selection("normal:5", "trained", False)
+
+
+def test_on_no_avoidance_the_other_tabs_say_they_open_shield_on_as_a_click_does():
+    tabs = _policy_tabs(_with_nothing(), Selection("normal:5", "no_maneuver", False))
+
+    assert "untrained policy · shield ON" in _text(tabs["untrained"])
+    assert "trained policy · shield ON" in _text(tabs["trained"])
+    assert "no_maneuver policy · shield OFF" in _text(tabs["no_maneuver"])
+
+
+def test_a_scenario_switch_onto_a_missing_lane_falls_back_to_an_ai_lane_not_the_shield_off_baseline():
+    index = _index(*[("normal", 5, p, s) for p in ("untrained", "trained") for s in (True, False)], ("normal", 5, "no_maneuver", False),
+                   ("noise_increase", 7, "untrained", True), ("noise_increase", 7, "untrained", False),
+                   ("noise_increase", 7, "no_maneuver", False))  # no trained trace in noise_increase:7
+
+    switched = resolve_selection(index, Selection("normal:5", "trained", True), scenario_id="noise_increase:7")
+
+    assert switched == Selection("noise_increase:7", "untrained", True)
+
+
+def test_the_app_opens_on_no_avoidance_when_it_was_recorded():
+    from orbit_guard.visualization.selection import initial_selection
+
+    assert initial_selection(_with_nothing()) == Selection("normal:5", "no_maneuver", False)
+    without = _index(*[("normal", 5, p, s) for p in ("untrained", "trained") for s in (True, False)])
+    assert initial_selection(without) == Selection("normal:5", "untrained", True)
+
+
 # --- layout -----------------------------------------------------------------------------------------------------
 
 
@@ -104,11 +144,12 @@ def _policy_tabs(index, selection):
     return {c.id["id"]: c for c in _walk(layout) if isinstance(getattr(c, "id", None), dict) and c.id.get("type") == "og-policy"}
 
 
-def test_the_do_nothing_tab_comes_after_before_and_after_training_and_is_named_for_what_it_does():
+def test_the_tabs_read_no_avoidance_then_untrained_then_trained():
     tabs = _policy_tabs(_with_nothing(), Selection("normal:5", "untrained", False))
 
-    assert list(tabs) == ["untrained", "trained", "no_maneuver"]
-    assert "DO NOTHING" in _text(tabs["no_maneuver"]) and "no_maneuver policy · shield OFF" in _text(tabs["no_maneuver"])
+    assert list(tabs) == ["no_maneuver", "untrained", "trained"]
+    assert "NO AVOIDANCE" in _text(tabs["no_maneuver"]) and "no_maneuver policy · shield OFF" in _text(tabs["no_maneuver"])
+    assert "UNTRAINED AI" in _text(tabs["untrained"]) and "TRAINED AI" in _text(tabs["trained"])
 
 
 def test_the_do_nothing_tab_stays_enabled_with_the_shield_on_and_says_it_opens_shield_off():
@@ -162,7 +203,8 @@ def test_the_do_nothing_row_shares_the_bar_scale_and_is_the_active_row_on_its_ow
     assert bars["og-strip-bar-collisions-nothing"].style["transform"] == "scaleX(1)"
     assert bars["og-strip-bar-collisions-before"].style["transform"] == "scaleX(0.5)"
     assert rows and all("is-active" in r.className for r in rows)
-    assert "NOTHING" in _text(strip)
+    text = _text(strip)
+    assert text.index("NO AVOID.") < text.index("UNTRAINED") < text.index(" TRAINED ")  # story order, as the tabs
 
 
 def test_the_do_nothing_shield_cell_says_shield_off_not_no_trace():

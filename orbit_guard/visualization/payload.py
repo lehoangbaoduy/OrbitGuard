@@ -29,7 +29,7 @@ from orbit_guard.visualization.vocabulary import vocabulary_payload
 
 PAYLOAD_SCHEMA = "orbitguard-replay-payload/1"
 METRICS = ("delta_v_mps", "maneuvers", "shield", "collisions", "mean_deviation")
-NOTHING_POLICY = "no_maneuver"  # the do-nothing baseline: its strip row is shown at every shield setting
+NOTHING_POLICY = "no_maneuver"  # the NO AVOIDANCE (do-nothing) baseline: its strip row is shown at every shield setting
 
 
 def encode_array(array: np.ndarray, dtype: str) -> dict[str, Any]:
@@ -61,8 +61,8 @@ def _metric_of(totals: SummaryTotals | None, metric: str) -> float | None:
 
 
 def build_strip(active_policy: str, totals_by_policy: Mapping[str, SummaryTotals | None]) -> dict[str, dict[str, Any]]:
-    """Per summary cell: the BEFORE (untrained) and AFTER (trained) totals plus a data-generated comparison note, and
-    the do-nothing (`no_maneuver`) total under "nothing" when the caller passes that key (the lane exists)."""
+    """Per summary cell: the UNTRAINED ("before") and TRAINED ("after") totals plus a data-generated comparison note,
+    and the NO AVOIDANCE (`no_maneuver`) total under "nothing" when the caller passes that key (the lane exists)."""
     before, after = totals_by_policy.get("untrained"), totals_by_policy.get("trained")
     active = totals_by_policy.get(active_policy)
     other = after if active_policy == "untrained" else before
@@ -133,6 +133,7 @@ def _fuel_payload(source: ReplaySource) -> dict[str, Any]:
         "budget_mps": _json_list(fuel.budget_mps), "total_mps": _json_list(fuel.total_mps),
         "total_budget_mps": _json_scalar(fuel.total_budget_mps), "stranded_mps": _json_scalar(fuel.stranded_mps),
         "empty_count": _json_list(fuel.empty_count), "usable_count": fuel.usable_count, "all_empty_step": fuel.all_empty_step,
+        "half_spent_step": fuel.half_spent_step,
     }
 
 

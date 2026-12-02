@@ -3,7 +3,9 @@
 Pure functions over an `EpisodeIndex`, so every transition is testable without a browser. A combination with no
 trace is never selected; changing the scenario keeps the policy and shield when the new scenario has them and
 otherwise falls back deterministically (same policy with the other shield, then any recorded policy). A policy
-recorded under one shield setting only (the do-nothing baseline is shield-off only) opens that setting when chosen.
+recorded under one shield setting only (the NO AVOIDANCE baseline is shield-off only) opens that setting when chosen,
+and leaving it for another policy brings the shield back ON (the default) where that policy has it: the forced
+setting is not the viewer's choice, so it is not carried over.
 """
 
 from __future__ import annotations
@@ -11,7 +13,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 
-from orbit_guard.visualization.episodes import EpisodeIndex
+from orbit_guard.visualization.episodes import LEADING_BASELINES, EpisodeIndex
 
 
 @dataclass(frozen=True)
@@ -21,28 +23,48 @@ class Selection:
     shield: bool
 
 
-def _preferences(index: EpisodeIndex, policy: str | None, shield: bool) -> Iterator[tuple[str, bool]]:
+def _preferences(index: EpisodeIndex, policy: str | None, shield: bool, *, story: bool) -> Iterator[tuple[str, bool]]:
+    """Candidates in order: the requested policy first, then the others.
+
+    `story` (the opening view) uses the tab order, NO AVOIDANCE first. A fallback (the requested policy is missing)
+    tries the AI lanes before the leading baselines, so a missing lane never silently lands on the shield-off baseline.
+    """
     if policy is not None:
         yield policy, shield
         yield policy, not shield
-    for other in index.policies():
+    policies = index.policies()
+    if not story:
+        policies = tuple(p for p in policies if p not in LEADING_BASELINES) + tuple(p for p in policies if p in LEADING_BASELINES)
+    for other in policies:
         yield other, shield
         yield other, not shield
 
 
-def _first_available(index: EpisodeIndex, scenario_id: str, policy: str | None, shield: bool) -> Selection | None:
-    for candidate_policy, candidate_shield in _preferences(index, policy, shield):
+def _first_available(index: EpisodeIndex, scenario_id: str, policy: str | None, shield: bool, *, story: bool = False) -> Selection | None:
+    for candidate_policy, candidate_shield in _preferences(index, policy, shield, story=story):
         if index.find(scenario_id, candidate_policy, candidate_shield) is not None:
             return Selection(scenario_id, candidate_policy, candidate_shield)
     return None
 
 
+def leaves_a_forced_shield_off_lane(
+    index: EpisodeIndex, current: Selection, *, scenario_id: str | None, policy: str | None, shield: bool | None
+) -> bool:
+    """A policy click away from a lane recorded shield-off only, onto a policy that has a shield-ON trace here."""
+    if policy is None or shield is not None or scenario_id is not None or current.shield:
+        return False
+    if current.scenario_id is None or current.policy is None or policy == current.policy:
+        return False
+    forced = index.find(current.scenario_id, current.policy, True) is None
+    return forced and index.find(current.scenario_id, policy, True) is not None
+
+
 def initial_selection(index: EpisodeIndex) -> Selection:
-    """First scenario, BEFORE training (the first policy), shield ON where recorded."""
+    """First scenario, first policy (NO AVOIDANCE when recorded, else UNTRAINED), shield ON where recorded."""
     scenarios = index.scenarios()
     if not scenarios:
         return Selection(None, None, True)
-    return _first_available(index, scenarios[0].scenario_id, None, True) or Selection(None, None, True)
+    return _first_available(index, scenarios[0].scenario_id, None, True, story=True) or Selection(None, None, True)
 
 
 def resolve_selection(
@@ -56,6 +78,8 @@ def resolve_selection(
     """Apply one requested change; an unavailable request leaves the selection as it was."""
     if scenario_id is not None and scenario_id not in {s.scenario_id for s in index.scenarios()}:
         return current
+    if leaves_a_forced_shield_off_lane(index, current, scenario_id=scenario_id, policy=policy, shield=shield):
+        return replace(current, policy=policy, shield=True)
     target = replace(
         current,
         scenario_id=current.scenario_id if scenario_id is None else scenario_id,

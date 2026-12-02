@@ -1,8 +1,8 @@
-"""Comparative copy between the BEFORE and AFTER episodes, generated from data (real-data rule 7, EC-25).
+"""Comparative copy between the UNTRAINED and TRAINED episodes, generated from data (real-data rule 7, EC-25).
 
 Never claims an improvement the numbers do not show: it reports "more" as readily as "less", never rounds a
 non-zero value down to "100% less", and returns None when a comparison is not meaningful (missing trace, zero
-denominator, non-finite values, or a baseline policy that has no BEFORE/AFTER pair).
+denominator, non-finite values, or a baseline policy that has no untrained/trained pair).
 """
 
 from __future__ import annotations
@@ -27,12 +27,12 @@ def comparison_note(policy: str, value: float | None, other: float | None) -> st
         return None
     if other <= 0 or policy not in ("untrained", "trained"):
         return None
-    versus = "after" if policy == "untrained" else "before"
+    versus = "trained" if policy == "untrained" else "untrained"
     if math.isclose(value, other, rel_tol=1e-9):
         return f"same as {versus}"
     if value < other:
         return f"{_percent_less(value, other)} than {versus}"
     ratio = value / other
     if policy == "untrained" and ratio >= _RATIO_FROM:
-        return f"{ratio:.0f}× after" if ratio >= _RATIO_DECIMALS_BELOW else f"{ratio:.1f}× after"
+        return f"{ratio:.0f}× trained" if ratio >= _RATIO_DECIMALS_BELOW else f"{ratio:.1f}× trained"
     return f"{(ratio - 1.0) * 100.0:.0f}% more than {versus}"

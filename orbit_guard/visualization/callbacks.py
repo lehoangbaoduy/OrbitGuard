@@ -19,6 +19,7 @@ from dash.exceptions import PreventUpdate
 from orbit_guard.visualization.episodes import EpisodeIndex, read_episode_summary
 from orbit_guard.visualization.layout import (
     control_states,
+    fuel_alert_bar,
     meta_children,
     shield_off_bar,
     summary_strip,
@@ -30,6 +31,7 @@ from orbit_guard.visualization.replay_meta import ReplayMeta, ReplayMetaError
 from orbit_guard.visualization.selection import (
     Selection,
     initial_selection,
+    leaves_a_forced_shield_off_lane,
     resolve_selection,
 )
 from orbit_guard.visualization.source import ReplaySource
@@ -40,7 +42,7 @@ _CONTROL_PROPS = {
     "og-policy": ("className", "aria-disabled", "title", "aria-pressed", "children"),
     "og-shield": ("className", "aria-disabled", "title", "aria-pressed", "children"),
 }
-_FIXED_OUTPUTS = 6  # selection, payload, strip, shield-off slot, meta line, alert; the control outputs follow
+_FIXED_OUTPUTS = 7  # selection, payload, strip, shield-off slot, fuel-alert slot, meta line, alert (last); controls follow
 _SHIELD_KEYS = {"on": True, "off": False}
 _BASELINE_MODEL = "no_maneuver"
 
@@ -77,9 +79,12 @@ class PayloadProvider:
     def _build(self, selection: Selection, path: Path, meta: ReplayMeta) -> dict[str, Any]:
         totals = {}
         for policy in ("untrained", "trained"):
-            other = self._index.find(selection.scenario_id, policy, selection.shield)
+            # On a forced shield-off lane (NO AVOIDANCE) a click on these tabs opens shield ON, so their rows show that
+            # episode; otherwise every row is the current shield setting.
+            forced = leaves_a_forced_shield_off_lane(self._index, selection, scenario_id=None, policy=policy, shield=None)
+            other = self._index.find(selection.scenario_id, policy, True if forced else selection.shield)
             totals[policy] = None if other is None else read_episode_summary(other.path)
-        if NOTHING_POLICY in self._index.policies():  # the do-nothing lane: shield-off only, shown at either setting
+        if NOTHING_POLICY in self._index.policies():  # the NO AVOIDANCE lane: shield-off only, shown at either setting
             nothing = self._index.find(selection.scenario_id, NOTHING_POLICY, False)
             totals[NOTHING_POLICY] = None if nothing is None else read_episode_summary(nothing.path)
         note = reference_note(self._reference_log, meta.condition, (meta.model, _BASELINE_MODEL), n_agents=meta.n_agents)
@@ -113,6 +118,7 @@ def register_callbacks(app: Dash, index: EpisodeIndex, provider: PayloadProvider
         Output("og-payload", "data"),
         Output("og-strip", "children"),
         Output("og-shield-off-slot", "children"),
+        Output("og-fuel-alert-slot", "children"),
         Output("og-meta-line", "children"),
         Output("og-alert", "children"),
         *(Output({"type": kind, "id": ALL}, prop) for kind, props in _CONTROL_PROPS.items() for prop in props),
@@ -134,7 +140,8 @@ def register_callbacks(app: Dash, index: EpisodeIndex, provider: PayloadProvider
             return _failure(ctx.outputs_list, str(error))
         states = control_states(index, selection)
         control_lists = [[_control_value(states, spec) for spec in group] for group in ctx.outputs_list[_FIXED_OUTPUTS:]]
-        return [asdict(selection), payload, summary_strip(payload).children, shield_off_bar(selection), meta_children(index, selection, payload), "", *control_lists]
+        return [asdict(selection), payload, summary_strip(payload).children, shield_off_bar(selection), fuel_alert_bar(payload),
+                meta_children(index, selection, payload), "", *control_lists]
 
 
 def _failure(outputs_list: list[Any], message: str) -> list[Any]:

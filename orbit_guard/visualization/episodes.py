@@ -24,6 +24,8 @@ from orbit_guard.visualization.summary import SummaryTotals, summary_totals
 # Mirrors the key order of `shifts:` in configs/default.yaml (tests/evaluation/test_episodes.py guards drift).
 CONDITION_ORDER = ("normal", "noise_increase", "density_increase", "simultaneous_conjunctions", "capability_reduction")
 _POLICY_ORDER = ("untrained", "trained")
+# Baselines shown in front of the two training lanes, so the tabs read as one story: NO AVOIDANCE -> UNTRAINED -> TRAINED.
+LEADING_BASELINES = ("no_maneuver",)
 _CONDITION_LABELS = {"simultaneous_conjunctions": "Simultaneous conjunctions"}
 
 
@@ -114,9 +116,15 @@ class EpisodeIndex:
         return tuple(Scenario(m.scenario_id, m.condition, m.seed, condition_label(m.condition)) for m in ordered)
 
     def policies(self) -> tuple[str, ...]:
-        """BEFORE and AFTER training are always offered (a missing one is disabled, EC-03); baselines only when recorded."""
+        """UNTRAINED and TRAINED are always offered (a missing one is disabled, EC-03); baselines only when recorded.
+
+        Order: the leading baselines that were recorded (NO AVOIDANCE first), then UNTRAINED, TRAINED, then any other
+        recorded baseline by name.
+        """
         present = {e.meta.policy for e in self.entries}
-        return tuple(_POLICY_ORDER) + tuple(sorted(present - set(_POLICY_ORDER)))
+        leading = tuple(p for p in LEADING_BASELINES if p in present)
+        rest = tuple(sorted(present - set(_POLICY_ORDER) - set(leading)))
+        return leading + tuple(_POLICY_ORDER) + rest
 
     def availability(self, scenario_id: str) -> dict[tuple[str, bool], bool]:
         return {

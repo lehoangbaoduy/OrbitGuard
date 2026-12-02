@@ -107,12 +107,12 @@ def test_meta_needs_at_least_two_satellites_like_the_environment():
 @pytest.mark.parametrize(
     ("policy", "value", "other", "expected"),
     [
-        ("trained", 12.0, 3818.0, ">99% less than before"),
-        ("trained", 0.0, 5.0, "100% less than before"),
-        ("trained", 3.0, 100.0, "97% less than before"),
-        ("untrained", 1.04, 1.0, "4% more than after"),
-        ("untrained", 30.0, 3.0, "10× after"),
-        ("untrained", 9.45, 3.0, "3.1× after"),
+        ("trained", 12.0, 3818.0, ">99% less than untrained"),
+        ("trained", 0.0, 5.0, "100% less than untrained"),
+        ("trained", 3.0, 100.0, "97% less than untrained"),
+        ("untrained", 1.04, 1.0, "4% more than trained"),
+        ("untrained", 30.0, 3.0, "10× trained"),
+        ("untrained", 9.45, 3.0, "3.1× trained"),
     ],
 )
 def test_comparison_notes_never_round_a_nonzero_value_to_nothing(policy, value, other, expected):

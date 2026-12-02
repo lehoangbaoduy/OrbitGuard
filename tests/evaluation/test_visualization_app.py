@@ -26,7 +26,12 @@ from orbit_guard.visualization.payload import decode_array
 from orbit_guard.visualization.replay import EpisodeTrace, save_trace
 from orbit_guard.visualization.replay_meta import build_replay_meta
 from orbit_guard.visualization.selection import Selection, initial_selection
-from tests.evaluation.replay_fixtures import collision_trace, shielded_trace
+from tests.evaluation.replay_fixtures import (
+    collision_trace,
+    depletion_trace,
+    shielded_trace,
+    unshielded_trace,
+)
 
 
 def _variant(trace: EpisodeTrace, *, policy: str, shield: bool, model: str | None = None) -> EpisodeTrace:
@@ -154,7 +159,7 @@ def test_control_updates_follow_the_selection(index):
     updates = control_states(index, Selection(NORMAL, "trained", True))
 
     assert updates["og-shield"]["off"]["aria-disabled"] is True and updates["og-shield"]["on"]["aria-pressed"] is True
-    assert "AFTER TRAINING" in str(updates["og-policy"]["trained"]["children"])
+    assert "TRAINED AI" in str(updates["og-policy"]["trained"]["children"])
 
 
 def _wildcard_ids(index, kind):
@@ -239,7 +244,8 @@ def test_a_stale_output_id_from_an_old_page_does_not_crash_the_callback(index):
     app = create_app(index)
     key = next(k for k in app.callback_map if "og-selection.data" in k)
     outputs = _expand_outputs(index, key)
-    outputs[6].append({"id": {"type": "og-scenario", "id": "old:1"}, "property": "className"})  # a scenario this server no longer has
+    scenario_classes = next(group for group in outputs if isinstance(group, list))  # the first wildcard output group
+    scenario_classes.append({"id": {"type": "og-scenario", "id": "old:1"}, "property": "className"})  # a scenario this server no longer has
     inputs = []
     for item in app.callback_map[key]["inputs"]:
         kind = json.loads(item["id"])["type"]
@@ -251,6 +257,61 @@ def test_a_stale_output_id_from_an_old_page_does_not_crash_the_callback(index):
     response = app.server.test_client().post("/_dash-update-component", json=body)
 
     assert response.status_code == 200, response.get_data(as_text=True)
+
+
+def _click_policy(index, state: dict, policy: str) -> dict:
+    """POST one policy-tab click to the selection callback, as the browser would; returns the response by output."""
+    app = create_app(index)
+    key = next(k for k in app.callback_map if "og-selection.data" in k)
+    inputs = []
+    for item in app.callback_map[key]["inputs"]:
+        kind = json.loads(item["id"])["type"]
+        inputs.append([{"id": {"type": kind, "id": i}, "property": "n_clicks", "value": 1 if i == policy else 0} for i in _wildcard_ids(index, kind)])
+    body = {"output": key, "outputs": _expand_outputs(index, key), "inputs": inputs,
+            "state": [{"id": "og-selection", "property": "data", "value": state}],
+            "changedPropIds": [f'{{"id":"{policy}","type":"og-policy"}}.n_clicks']}
+    response = app.server.test_client().post("/_dash-update-component", json=body)
+    assert response.status_code == 200, response.get_data(as_text=True)
+    return response.get_json()["response"]
+
+
+def test_a_click_onto_an_episode_that_spent_half_its_fuel_fills_the_fuel_callout(tmp_path):
+    depleting = depletion_trace()  # burns every step: every tank runs dry
+    save_trace(_variant(depleting, policy="untrained", shield=False), tmp_path / "a.npz")
+    save_trace(_variant(depleting, policy="trained", shield=False), tmp_path / "b.npz")
+    index = discover_episodes(tmp_path)
+    scenario = depleting.meta["scenario_id"]
+
+    out = _click_policy(index, {"scenario_id": scenario, "policy": "trained", "shield": False}, "untrained")
+
+    assert "100% OF THE FLEET'S FUEL SPENT" in json.dumps(out["og-fuel-alert-slot"]["children"])
+
+
+def test_a_click_onto_an_episode_that_spent_less_than_half_clears_the_fuel_callout(index):
+    out = _click_policy(index, {"scenario_id": NORMAL, "policy": "trained", "shield": True}, "untrained")
+
+    assert out["og-fuel-alert-slot"]["children"] is None  # 1.6 of 4.0 m/s spent
+
+
+def test_on_no_avoidance_the_ai_strip_rows_show_the_shield_on_episodes_their_tabs_open(tmp_path):
+    on, off = shielded_trace(), unshielded_trace()  # same scenario, the same proposals with and without the shield
+    for name, trace, policy, shield in (("a", on, "trained", True), ("b", off, "trained", False), ("c", on, "untrained", True),
+                                        ("d", off, "untrained", False), ("e", off, "no_maneuver", False)):
+        save_trace(_variant(trace, policy=policy, shield=shield, model="no_maneuver" if policy == "no_maneuver" else None), tmp_path / f"{name}.npz")
+    index = discover_episodes(tmp_path)
+    scenario = on.meta["scenario_id"]
+
+    strip = PayloadProvider(index)(Selection(scenario, "no_maneuver", False))["strip"]
+
+    assert strip["shield"]["after"] == on.summary["shield_intervention_count"]  # shield ON totals, not "shield off"
+    assert strip["delta_v_mps"]["after"] == pytest.approx(on.summary["total_delta_v_mps"])
+    assert strip["shield"]["nothing"] is None  # the baseline itself stays shield-off
+
+
+def test_the_selection_callback_also_refreshes_the_fuel_callout(index):
+    key = next(k for k in create_app(index).callback_map if "og-selection.data" in k)
+
+    assert "og-fuel-alert-slot.children" in key and key.index("og-fuel-alert-slot") < key.index("og-alert.children")
 
 
 def test_the_browser_stage_is_booted_by_a_clientside_callback_on_the_payload(index):

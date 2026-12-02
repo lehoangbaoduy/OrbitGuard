@@ -17,7 +17,7 @@ from dash import dcc, html
 from orbit_guard.visualization.episodes import EpisodeIndex
 from orbit_guard.visualization.layout_playback import playback_bar
 from orbit_guard.visualization.layout_strip import DASH, NO_TRACE, summary_strip
-from orbit_guard.visualization.selection import Selection
+from orbit_guard.visualization.selection import Selection, resolve_selection
 from orbit_guard.visualization.vocabulary import (
     CAPABILITY_VOCAB,
     EVENT_VOCAB,
@@ -25,11 +25,12 @@ from orbit_guard.visualization.vocabulary import (
     SAT_VOCAB,
 )
 
-__all__ = ["build_layout", "control_states", "meta_children", "policy_label", "shield_off_bar", "summary_strip"]
+__all__ = ["build_layout", "control_states", "fuel_alert_bar", "meta_children", "policy_label", "shield_off_bar", "summary_strip"]
 
 SHIELD_OFF_TEXT = "SHIELD OFF — nothing overrides the policy"
 SHIELD_OFF_NOTE = "Every proposed action is applied as-is. Remaining events: ■ maneuver · ◆ high risk · ○ inside d_safe · ✕ collision."
-_POLICY_NAMES = {"untrained": "BEFORE TRAINING", "trained": "AFTER TRAINING", "no_maneuver": "DO NOTHING"}
+# The tabs tell one story: no collision avoidance at all, the policy network before training, and after training.
+_POLICY_NAMES = {"no_maneuver": "NO AVOIDANCE", "untrained": "UNTRAINED AI", "trained": "TRAINED AI"}
 _SHIELD_GLYPHS = {"on": "◇", "off": "⊘"}
 _PANES = (("og-fuel", "Fleet fuel"), ("og-risk", "Conjunction & risk"))
 
@@ -67,11 +68,13 @@ def _recorded(index: EpisodeIndex, selection: Selection, *, policy: str | None =
 
 
 def _opens(index: EpisodeIndex, selection: Selection, policy: str) -> bool | None:
-    """The shield setting a click on `policy` opens: the current one when recorded, else the other; None if neither."""
-    for shield in (selection.shield, not selection.shield):
-        if _recorded(index, selection, policy=policy, shield=shield):
-            return shield
-    return None
+    """The shield setting a click on `policy` opens (the same rule as the click, `resolve_selection`); None if neither."""
+    if selection.scenario_id is None:
+        return None
+    if policy == selection.policy:
+        return selection.shield if _recorded(index, selection) else None
+    target = resolve_selection(index, selection, policy=policy)
+    return target.shield if target.policy == policy else None
 
 
 def _policy_text(policy: str, shield: bool, recorded: bool) -> list[html.Span]:
@@ -164,6 +167,59 @@ def shield_off_bar(selection: Selection) -> html.Div | None:
         [html.Span(SHIELD_OFF_TEXT, className="og-shield-off-text"), html.Span(SHIELD_OFF_NOTE, id="og-shield-off-events", className="og-shield-off-events")],
         id="og-shield-off-bar",
         className="og-shield-off-bar",
+    )
+
+
+_EMPTY_LEFT_MPS = 1e-9  # the callout itself appears from `fuel.half_spent_step` (derived/fuel.HALF_SPENT_FRACTION)
+
+
+def _clock(step: int, control_dt_s: float) -> str:
+    """T+hh:mm:ss, the same reading as the stage clock (assets/14 `clockText`)."""
+    seconds = round(step * control_dt_s)
+    return f"T+{seconds // 3600:02d}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}"
+
+
+def _duration(seconds: float) -> str:
+    minutes = round(seconds / 60)
+    return f"{minutes // 60} h {minutes % 60:02d} min" if minutes >= 60 else f"{minutes} min"
+
+
+def _spent_percent(left: float, budget: float) -> str:
+    if left <= _EMPTY_LEFT_MPS:
+        return "100%"
+    percent = (1.0 - left / budget) * 100.0
+    return ">99%" if percent >= 99.5 else f"{percent:.0f}%"
+
+
+def fuel_alert_bar(payload: Mapping[str, Any] | None) -> html.Div | None:
+    """Callout when the recorded episode spent half or more of the fleet's usable fuel; None otherwise.
+
+    Every number comes from the trace (`fuel`, `dims`): how much was spent, when half was gone, and either when every
+    working thruster ran dry (and how long before the end) or how much was left at the end.
+    """
+    fuel = (payload or {}).get("fuel") or {}
+    dims = (payload or {}).get("dims") or {}
+    half, budget, totals = fuel.get("half_spent_step"), fuel.get("total_budget_mps"), fuel.get("total_mps")
+    steps, control_dt_s = dims.get("steps"), dims.get("control_dt_s")
+    if half is None or not budget or not totals or steps is None or not control_dt_s:
+        return None
+    left = totals[-1]
+    if left is None:
+        return None
+    noun = "USABLE FUEL" if (fuel.get("stranded_mps") or 0) > 0 else "FUEL"
+    title = f"{_spent_percent(left, budget)} OF THE FLEET'S {noun} SPENT"
+    detail = f"Half of it was gone by {_clock(half, control_dt_s)}"
+    empty = fuel.get("all_empty_step")
+    if empty is not None and empty < steps:
+        detail += (f"; every working thruster was empty from {_clock(empty, control_dt_s)}, "
+                   f"{_duration((steps - empty) * control_dt_s)} before the end")
+    elif empty is None:
+        left_text = "<0.01" if 0 < left < 0.005 else f"{left:.2f}"  # a non-zero remainder never prints as 0.00
+        detail += f"; {left_text} of {budget:.2f} m/s was left at the end"
+    return html.Div(
+        [html.Span(title, className="og-fuel-alert-text"), html.Span(detail + ".", id="og-fuel-alert-detail", className="og-fuel-alert-detail")],
+        id="og-fuel-alert-bar",
+        className="og-fuel-alert-bar",
     )
 
 
@@ -292,6 +348,7 @@ def build_layout(index: EpisodeIndex, selection: Selection, payload: Mapping[str
                 [
                     html.Div([_policy_tabs(states["og-policy"]), _shield_control(states["og-shield"])], className="og-tabbar-row"),
                     html.Div(shield_off_bar(selection), id="og-shield-off-slot", role="status"),
+                    html.Div(fuel_alert_bar(payload), id="og-fuel-alert-slot", role="status"),
                 ],
                 id="og-tabbar",
                 className="og-tabbar",

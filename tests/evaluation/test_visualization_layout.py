@@ -76,8 +76,8 @@ def test_one_scenario_button_per_recorded_scenario_with_label_and_seed():
 def test_policy_tabs_are_named_and_described_from_the_selection():
     tabs = _buttons(_layout(), "og-policy")
     assert [b.id["id"] for b in tabs] == ["untrained", "trained"]
-    assert "BEFORE TRAINING" in _text(tabs[0]) and "untrained policy · shield ON" in _text(tabs[0])
-    assert "AFTER TRAINING" in _text(tabs[1]) and "trained policy · shield ON" in _text(tabs[1])
+    assert "UNTRAINED AI" in _text(tabs[0]) and "untrained policy · shield ON" in _text(tabs[0])
+    assert "TRAINED AI" in _text(tabs[1]) and "trained policy · shield ON" in _text(tabs[1])
 
 
 def test_shield_control_has_on_and_off_with_the_selected_one_pressed():
@@ -188,7 +188,7 @@ def test_strip_bars_share_one_scale_and_missing_counterparts_have_no_bar():
 def test_strip_notes_are_data_generated():
     payload = _payload(shielded_trace(), strip=build_strip(
         "untrained", {"untrained": _totals(30.0, 400, 3000, 0, 0.7), "trained": _totals(3.0, 40, 12, 0, 0.2)}))
-    assert "10× after" in _text(_strip(payload))
+    assert "10× trained" in _text(_strip(payload))
 
 
 def test_reference_note_appears_in_the_collisions_cell_only_when_the_payload_has_one():
@@ -205,6 +205,47 @@ def test_reference_note_appears_in_the_collisions_cell_only_when_the_payload_has
 
 def test_strip_is_empty_state_safe_without_a_payload():
     assert _text(_strip(None)).count("—") >= 5
+
+
+def test_the_fuel_callout_reports_when_half_the_fleet_fuel_was_gone_and_when_every_tank_ran_dry():
+    from orbit_guard.visualization.derived.fuel import fleet_fuel
+    from orbit_guard.visualization.layout import fuel_alert_bar
+
+    trace = depletion_trace()  # burns every step: half the fuel is gone by step 9, every tank by step 20 of 30
+    fuel = fleet_fuel(trace)
+    bar = fuel_alert_bar(_payload(trace))
+
+    assert (fuel.half_spent_step, fuel.all_empty_step, trace.num_steps, trace.control_dt_s) == (9, 20, 30, 60.0)
+    assert "100% OF THE FLEET'S FUEL SPENT" in _text(bar)
+    assert "Half of it was gone by T+00:09:00" in _text(bar)
+    assert "every working thruster was empty from T+00:20:00, 10 min before the end." in _text(bar)
+
+
+def test_there_is_no_fuel_callout_while_less_than_half_the_fleet_fuel_is_spent():
+    from orbit_guard.visualization.layout import fuel_alert_bar
+
+    assert fuel_alert_bar(_payload(shielded_trace())) is None  # 1.6 of 4.0 m/s spent
+    assert fuel_alert_bar(None) is None
+    by_id = {c.id: c for c in _walk(_layout(payload=_payload(shielded_trace()))) if isinstance(getattr(c, "id", None), str)}
+    assert by_id["og-fuel-alert-slot"].children is None and by_id["og-fuel-alert-slot"].__dict__.get("role") == "status"
+
+
+def test_the_fuel_callout_says_what_was_left_when_no_tank_ran_fully_dry():
+    from orbit_guard.visualization.layout import fuel_alert_bar
+
+    payload = copy.deepcopy(_payload(depletion_trace()))
+    payload["fuel"]["all_empty_step"] = None  # as when the shield refuses every burn bigger than what is left
+    payload["fuel"]["total_mps"][-1] = 0.03
+    payload["fuel"]["stranded_mps"] = 0.5  # an offline thruster's fuel is not the fleet's usable fuel
+
+    text = _text(fuel_alert_bar(payload))
+
+    assert "99% OF THE FLEET'S USABLE FUEL SPENT" in text
+    assert "0.03 of 2.24 m/s was left at the end." in text
+
+    payload["fuel"]["total_mps"][-1] = 0.004  # a remainder below one hundredth never prints as "0.00"
+    text = _text(fuel_alert_bar(payload))
+    assert ">99% OF THE FLEET'S USABLE FUEL SPENT" in text and "<0.01 of 2.24 m/s was left at the end." in text
 
 
 def test_building_the_layout_never_mutates_the_payload():

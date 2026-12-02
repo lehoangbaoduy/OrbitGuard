@@ -92,13 +92,13 @@ def _totals(dv, man, shield, coll, dev):
 def test_strip_pairs_before_and_after_with_notes():
     strip = build_strip("untrained", {"untrained": _totals(30.0, 400, 3000, 0, 0.7), "trained": _totals(3.0, 40, 12, 0, 0.2)})
     cell = strip["delta_v_mps"]
-    assert (cell["before"], cell["after"], cell["note"]) == (30.0, 3.0, "10× after")
+    assert (cell["before"], cell["after"], cell["note"]) == (30.0, 3.0, "10× trained")
     assert strip["collisions"]["note"] is None  # zero denominator: no ratio
 
 
 def test_strip_after_tab_reports_percent_less():
     strip = build_strip("trained", {"untrained": _totals(30.0, 400, 3000, 0, 0.7), "trained": _totals(3.0, 40, 12, 0, 0.2)})
-    assert strip["delta_v_mps"]["note"] == "90% less than before"
+    assert strip["delta_v_mps"]["note"] == "90% less than untrained"
 
 
 def test_strip_marks_a_missing_counterpart_as_none_without_a_note():
