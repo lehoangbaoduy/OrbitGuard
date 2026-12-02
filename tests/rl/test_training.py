@@ -19,6 +19,7 @@ from orbit_guard.rl.evaluation import make_greedy_policy
 from orbit_guard.rl.training import (
     TrainingSettings,
     build_algo,
+    build_mappo_config,
     load_reward_weights,
     load_training_settings,
     restore,
@@ -27,7 +28,7 @@ from orbit_guard.rl.training import (
 from tests.rl.stub_env import AGENT_OBS_FLAT_DIM, StubOrbitGuardEnv
 
 _NUM_AGENTS = 2
-_GLOBAL_DIM = _NUM_AGENTS * AGENT_OBS_FLAT_DIM
+_GLOBAL_DIM = _NUM_AGENTS * AGENT_OBS_FLAT_DIM + _NUM_AGENTS + 1  # slots | alive mask | time remaining
 _SETTINGS = TrainingSettings(train_batch_size=64, minibatch_size=32, num_epochs=1, seed=0)
 
 
@@ -162,3 +163,91 @@ def test_reward_weight_overrides_win_over_the_config_file():
 def test_unknown_reward_weight_names_are_rejected():
     with pytest.raises(ValueError):
         load_reward_weights(w9=1.0)
+
+
+def test_env_factory_builds_a_shielded_env_only_when_asked():
+    from orbit_guard.rl.environment import OrbitGuardEnv
+    from orbit_guard.rl.shielded_environment import ShieldedOrbitGuardEnv
+    from orbit_guard.rl.training import make_env_factory
+
+    weights = load_reward_weights()
+    plain = make_env_factory(2, weights, shielded=False)({})
+    shielded = make_env_factory(2, weights, shielded=True)({})
+
+    assert type(plain) is OrbitGuardEnv
+    assert isinstance(shielded, ShieldedOrbitGuardEnv)
+
+
+def test_margin_fn_loads_the_configured_coefficients_and_accepts_overrides():
+    from orbit_guard.rl.training import load_margin_fn
+    from orbit_guard.safety.adaptive_margin import compute_d_safe, compute_sigma_norm
+
+    default = load_margin_fn()
+    tuned = load_margin_fn(alpha=2.0, gamma=0.5)
+
+    assert default(141.0, 0.4, 0.3) == pytest.approx(compute_d_safe(compute_sigma_norm(141.0), 0.4, 0.3))
+    assert tuned(141.0, 0.4, 0.3) == pytest.approx(
+        compute_d_safe(compute_sigma_norm(141.0), 0.4, 0.3, alpha=2.0, gamma=0.5)
+    )
+    with pytest.raises(ValueError):
+        load_margin_fn(delta=1.0)
+
+
+def test_saved_checkpoint_carries_a_ray_free_actor_that_agrees_with_the_rllib_greedy_policy(algo, tmp_path):
+    from orbit_guard.rl.actor_policy import NumpyActorPolicy, load_actor_weights
+    from orbit_guard.rl.training import ACTOR_WEIGHTS_FILENAME
+
+    report = train(algo, num_iterations=1, checkpoint_dir=tmp_path / "checkpoint")
+    exported = NumpyActorPolicy(load_actor_weights(f"{report.checkpoint_path}/{ACTOR_WEIGHTS_FILENAME}"))
+    rllib_policy = make_greedy_policy(algo, _env_factory)
+    raw_env = _env_factory({})
+    observations, _ = raw_env.reset(seed=3)
+
+    for _ in range(5):
+        actions = {agent: rllib_policy(agent, observations[agent]) for agent in raw_env.agents}
+        for agent in raw_env.agents:
+            assert exported(agent, observations[agent]) == actions[agent]
+        observations, _, _, _, _ = raw_env.step(actions)
+
+
+def test_the_critic_input_defaults_to_the_agent_specific_global_state_adopted_by_r4():
+    assert load_training_settings().critic_input == "agent_global"  # configs/default.yaml, prereg R4 outcome
+    assert TrainingSettings().critic_input == "global"  # code fallback when no config is read
+
+
+def test_the_critic_input_override_takes_precedence_over_the_config():
+    assert load_training_settings(critic_input="agent_global").critic_input == "agent_global"
+
+
+def test_training_settings_reject_an_unknown_critic_input():
+    with pytest.raises(ValueError, match="critic_input"):
+        TrainingSettings(critic_input="local")
+
+
+@pytest.mark.parametrize("critic_input", ["global", "agent_global"])
+def test_the_critic_input_reaches_the_rl_module_model_config(critic_input):
+    settings = TrainingSettings(critic_input=critic_input)
+
+    config = build_mappo_config("unused_env_name", AGENT_OBS_FLAT_DIM, settings)
+
+    assert config.rl_module_spec.rl_module_specs[POLICY_ID].model_config["critic_input"] == critic_input
+
+
+def test_env_runners_wait_long_enough_for_a_slow_shielded_n15_rollout_fragment():
+    # A shielded N=15 step takes ~0.07 s, so a 1000-step fragment (4000 batch / 4 runners) needs ~70 s. RLlib's
+    # default 60 s sample timeout returned no samples and every iteration trained on nothing (R4, 2026-11-03).
+    config = build_mappo_config("test_training_stub", AGENT_OBS_FLAT_DIM, _SETTINGS)
+
+    assert config.sample_timeout_s >= 600
+
+
+class _NoSampleAlgo:
+    """An algorithm whose iteration produced no samples, so no learner update (what a sample timeout looks like)."""
+
+    def train(self) -> dict:
+        return {"env_runners": {}, "learners": {}}
+
+
+def test_an_iteration_without_a_learner_update_fails_loudly_instead_of_training_on_nothing():
+    with pytest.raises(RuntimeError, match="no learner update"):
+        train(_NoSampleAlgo(), 1)

@@ -16,6 +16,18 @@ def _require_finite_nonzero_position(position_m: np.ndarray) -> float:
     return r
 
 
+def _require_physically_valid_state(state_vector: np.ndarray) -> None:
+    """Fail loudly on a non-finite state or a position inside Earth's equatorial radius (PRD §12)."""
+    if not np.all(np.isfinite(state_vector)):
+        raise ValueError(f"Non-finite state encountered: {state_vector}")
+    radius_m = float(np.linalg.norm(state_vector[0:3]))
+    if radius_m < R_EARTH_EQUATORIAL_M:
+        raise ValueError(
+            f"Physically invalid state: position radius {radius_m:.1f} m is below Earth's "
+            f"equatorial radius {R_EARTH_EQUATORIAL_M:.1f} m"
+        )
+
+
 def two_body_acceleration(
     position_m: np.ndarray, mu: float = MU_EARTH_M3_S2
 ) -> np.ndarray:
@@ -50,9 +62,8 @@ def total_acceleration(position_m: np.ndarray) -> np.ndarray:
 
 
 def state_derivative(state_vector: np.ndarray) -> np.ndarray:
-    """d/dt [r, v] = [v, a(r)]. Fails loudly on a non-finite state (PRD §12)."""
-    if not np.all(np.isfinite(state_vector)):
-        raise ValueError(f"Non-finite state encountered: {state_vector}")
+    """d/dt [r, v] = [v, a(r)]. Fails loudly on a non-finite or below-surface state (PRD §12)."""
+    _require_physically_valid_state(state_vector)
     position = state_vector[0:3]
     velocity = state_vector[3:6]
     acceleration = total_acceleration(position)
@@ -62,8 +73,35 @@ def state_derivative(state_vector: np.ndarray) -> np.ndarray:
 def two_body_state_derivative(state_vector: np.ndarray) -> np.ndarray:
     """Two-body-only d/dt [r, v] = [v, a_2body(r)] -- for the §12 conservation/sanity checks
     that must isolate two-body behavior from the J2 perturbation."""
-    if not np.all(np.isfinite(state_vector)):
-        raise ValueError(f"Non-finite state encountered: {state_vector}")
+    _require_physically_valid_state(state_vector)
     position = state_vector[0:3]
     velocity = state_vector[3:6]
     return np.concatenate([velocity, two_body_acceleration(position)])
+
+
+def state_derivative_batch(states: np.ndarray) -> np.ndarray:
+    """Vectorized `state_derivative` over rows of a (B, 6) array (same model, same failure checks)."""
+    if not np.all(np.isfinite(states)):
+        raise ValueError(f"Non-finite state encountered: {states}")
+    position = states[:, 0:3]
+    velocity = states[:, 3:6]
+    r = np.linalg.norm(position, axis=1)
+    if np.any(r <= 0.0):
+        raise ValueError(f"Degenerate (zero-norm) position in batch: {position}")
+    if np.any(r < R_EARTH_EQUATORIAL_M):
+        raise ValueError(
+            f"Physically invalid state: position radius {float(r.min()):.1f} m is below Earth's "
+            f"equatorial radius {R_EARTH_EQUATORIAL_M:.1f} m"
+        )
+    z_over_r_sq = (position[:, 2] / r) ** 2
+    j2_coeff = -1.5 * J2 * MU_EARTH_M3_S2 * R_EARTH_EQUATORIAL_M**2 / r**5
+    j2_acceleration_batch = np.stack(
+        [
+            j2_coeff * position[:, 0] * (1 - 5 * z_over_r_sq),
+            j2_coeff * position[:, 1] * (1 - 5 * z_over_r_sq),
+            j2_coeff * position[:, 2] * (3 - 5 * z_over_r_sq),
+        ],
+        axis=1,
+    )
+    two_body_batch = -MU_EARTH_M3_S2 * position / (r**3)[:, None]
+    return np.concatenate([velocity, two_body_batch + j2_acceleration_batch], axis=1)

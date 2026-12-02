@@ -845,12 +845,12 @@ Eight phases, Week 1 through Week 15. Each phase has a single goal, a checkable 
 
 **Goal:** No team member should be blocked on an undecided question once Phase 1 starts.
 
-- [ ] Repo scaffolding created matching §8's module layout — **RL**
-- [ ] Reference config (§39) committed as `configs/default.yaml` — **RL**
-- [ ] TLE snapshot pulled from CelesTrak and frozen — `data/TLE_snapshot_53deg_shell.csv` committed, never re-pulled — **Astro**
-- [ ] Team roles assigned (§47), adjusted from the suggested split to actual skills — **Joint**
-- [ ] OSC compute allocation requested (don't wait until it's needed — §48) — **RL** (heaviest compute user; request under whichever account the team agrees on)
-- [ ] This PRD reviewed and acknowledged by every team member, including the design-decision log (§50) — **Joint**
+- [x] Repo scaffolding created matching §8's module layout — **RL**
+- [x] Reference config (§39) committed as `configs/default.yaml` — **RL**
+- [x] TLE snapshot pulled from CelesTrak and frozen — `data/TLE_snapshot_53deg_shell.csv` committed, never re-pulled — **Astro**
+- [x] Team roles assigned (§47), adjusted from the suggested split to actual skills — **Joint** *(confirmed by the team 2026-11-04)*
+- [x] OSC compute allocation requested (don't wait until it's needed — §48) — **RL** (heaviest compute user; request under whichever account the team agrees on) *(not needed: all training and evaluation ran on a local workstation — team decision 2026-11-04)*
+- [x] This PRD reviewed and acknowledged by every team member, including the design-decision log (§50) — **Joint** *(confirmed by the team 2026-11-04)*
 
 **Exit criteria:** repo exists, config loads without error, TLE file is committed, and every team member can state the current MVP scope (§3.1) from memory.
 
@@ -899,11 +899,11 @@ Eight phases, Week 1 through Week 15. Each phase has a single goal, a checkable 
 
 **Goal:** The complete proposed system, running at the primary benchmark scale.
 
-- [ ] Environment/training scaled to N=10–20 (primary benchmark N=15) — **RL**
-- [ ] Joint-action safety shield implemented, all 7 steps (§29) — **Safety**
-- [ ] Shield repair search implemented and tested — exact enumeration for ≤4 affected agents, beam search (width 50) otherwise — **Safety**
-- [ ] Acceptance Test E (§38) passes — an intentionally unsafe proposal is rejected or replaced when a feasible alternative exists — **Safety**
-- [ ] Coarse grid search of reward weights and margin coefficients run on the **validation** split only (§25, §33 — never touch test seeds here) — **RL**
+- [x] Environment/training scaled to N=10–20 (primary benchmark N=15) — **RL**
+- [x] Joint-action safety shield implemented, all 7 steps (§29) — **Safety**
+- [x] Shield repair search implemented and tested — exact enumeration for ≤4 affected agents, beam search (width 50) otherwise — **Safety**
+- [x] Acceptance Test E (§38) passes — an intentionally unsafe proposal is rejected or replaced when a feasible alternative exists — **Safety**
+- [x] Coarse grid search of reward weights and margin coefficients run on the **validation** split only (§25, §33 — never touch test seeds here) — **RL** *(2026-11-03, prereg R5: 8 points × 20 validation episodes, winner `margin_narrow_w4_1.5`; every point was collision- and unsafe-free, so selection rested on Δv budget alone — see docs/OrbitGuard_progress.md §0c)*
 
 **Exit criteria:** N=15 shielded MAPPO trains end-to-end without crashing across at least 3 training seeds; shield intervention rate is logged and its magnitude looks sane (neither ~0%, which suggests the diagnostic isn't wired up, nor so high it's clearly suppressing all learning).
 
@@ -911,12 +911,12 @@ Eight phases, Week 1 through Week 15. Each phase has a single goal, a checkable 
 
 **Goal:** Generate the actual numbers the paper's central claim depends on.
 
-- [ ] All 5 baselines implemented, runnable from configuration alone (§31, FR14) — **Evaluation** *(No-Maneuver and Rule-Based are Evaluation's own build; the 3 MARL-based baselines reuse RL's config-driven pipeline from Phase 3–4)*
-- [ ] Adaptive-vs-Fixed-Margin comparison run across the full 3-training-seed protocol — **Evaluation** orchestrates, on top of **RL**'s pipeline
-- [ ] All 4 core distribution-shift scenarios implemented and run zero-shot (§32, FR15) — **Evaluation** builds the harness; **Astro** defines the physical scenario parameters (e.g. what "increased density" or the stuck-thruster capability-down case concretely means)
-- [ ] Full seed protocol executed: 3 training seeds × 10 evaluation seeds × 5 conditions (§33) — **Evaluation**
-- [ ] Acceptance Tests F and G (§38) pass — same config + seed reproduces the same result; the shift-scenario suite runs from one config interface — **F: RL + Evaluation jointly · G: Evaluation**
-- [ ] Metrics/statistics pipeline producing means, spread, and degradation scores (§34) — **Evaluation**
+- [x] All 5 baselines implemented, runnable from configuration alone (§31, FR14) — **Evaluation** *(No-Maneuver and Rule-Based are Evaluation's own build; the 3 MARL-based baselines reuse RL's config-driven pipeline from Phase 3–4)*
+- [x] Adaptive-vs-Fixed-Margin comparison run across the full 3-training-seed protocol — **Evaluation** orchestrates, on top of **RL**'s pipeline *(2026-11-04, final test sweep after the one-way freeze: inconclusive — 0 collisions in both arms; the largest directional difference, noise_increase, is not significant — see docs/OrbitGuard_progress.md §0c)*
+- [x] All 4 core distribution-shift scenarios implemented and run zero-shot (§32, FR15) — **Evaluation** builds the harness; **Astro** defines the physical scenario parameters (e.g. what "increased density" or the stuck-thruster capability-down case concretely means) *(2026-11-04: run zero-shot in the final test sweep; Astro signed off the physical scenario parameters)*
+- [x] Full seed protocol executed: 3 training seeds × 10 evaluation seeds × 5 conditions (§33) — **Evaluation** *(2026-11-04: 550 final-test episodes, 0 failed)*
+- [x] Acceptance Tests F and G (§38) pass — same config + seed reproduces the same result; the shift-scenario suite runs from one config interface — **F: RL + Evaluation jointly · G: Evaluation**
+- [x] Metrics/statistics pipeline producing means, spread, and degradation scores (§34) — **Evaluation**
 
 **Exit criteria:** the headline adaptive-vs-fixed-margin result exists, with paired statistics across matched scenario seeds, and is reproducible from a fresh checkout.
 
@@ -924,19 +924,19 @@ Eight phases, Week 1 through Week 15. Each phase has a single goal, a checkable 
 
 **Goal:** Fill in the supporting evidence and make the system's behavior visible to someone other than the person who built it.
 
-- [ ] Shield-vs-no-shield ablation run (§28) — prioritized per §46 over any remaining stretch feature — **RL** trains the no-shield policy (a separate training run, per §28) · **Evaluation** runs the comparison · **Safety** supports interpreting shield-specific results
-- [ ] Dash/Plotly visualization built (§41); replay mode works standalone, no live training/inference required (FR16) — **Visualization**
-- [ ] Failure-mode taxonomy (§36) applied to logged episodes — **Evaluation**, reviewed by **Astro** for physical plausibility
-- [ ] Result tables and figures generated directly from logged experiment data, not hand-copied numbers — **Evaluation**
+- [x] Shield-vs-no-shield ablation run (§28) — prioritized per §46 over any remaining stretch feature — **RL** trains the no-shield policy (a separate training run, per §28) · **Evaluation** runs the comparison · **Safety** supports interpreting shield-specific results *(2026-11-04: separately trained no-shield arm, 3 seeds, all five conditions; Safety's interpretation still to come)*
+- [x] Dash/Plotly visualization built (§41); replay mode works standalone, no live training/inference required (FR16) — **Visualization**
+- [x] Failure-mode taxonomy (§36) applied to logged episodes — **Evaluation**, reviewed by **Astro** for physical plausibility
+- [x] Result tables and figures generated directly from logged experiment data, not hand-copied numbers — **Evaluation** *(2026-11-04: `orbit_guard/evaluation/results.py` from the episode log; regenerated at the frozen commit `066679c` byte for byte; the post-hoc renderer at HEAD writes `results_posthoc/`)*
 
 #### Phase 7 — Paper, Poster & Buffer (Week 15)
 
 **Goal:** Ship it.
 
-- [ ] Paper draft complete — motivation, method, results, limitations, with claims staying inside the boundary set by §51 — **Joint**, each lead drafts their own section
-- [ ] Poster/demo built — **Joint**
-- [ ] Any result that looked off in Phase 5–6 has been rerun and confirmed, not silently left as-is — **Joint**, owned by whoever's module produced the result
-- [ ] Every item in §49 (Success Criteria) checked off — **Joint**
+- [ ] Paper draft complete — motivation, method, results, limitations, with claims staying inside the boundary set by §51 — **Joint**, each lead drafts their own section *(not required — team decision 2026-11-04; results and limitations are written up in docs/OrbitGuard_progress.md §0c)*
+- [ ] Poster/demo built — **Joint** *(not required — team decision 2026-11-04)*
+- [x] Any result that looked off in Phase 5–6 has been rerun and confirmed, not silently left as-is — **Joint**, owned by whoever's module produced the result *(2026-11-04: every anomaly is explained in docs/OrbitGuard_progress.md §0c; the final sweep was reproduced from a fresh checkout)*
+- [ ] Every item in §49 (Success Criteria) checked off — **Joint** *(all met except #10, the paper, which the team decided on 2026-11-04 not to write)*
 
 ### 45. Implementation Priority Order
 

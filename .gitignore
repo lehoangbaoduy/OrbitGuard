@@ -12,7 +12,6 @@ htmlcov/
 # Environments
 .venv/
 venv/
-.playwright-mcp/
 
 # uv
 uv.lock.tmp
@@ -32,3 +31,11 @@ ray_results/
 
 # Zone.Identifier sidecar files (Windows download metadata, not project content)
 *:Zone.Identifier
+
+# Windows download metadata (NTFS alternate data streams copied through WSL)
+*:Zone.Identifier
+.playwright-mcp/
+
+# Replay bundle (35 episodes + test log), distributed separately from git
+/orbitguard_replay_bundle/
+/orbitguard_replay_bundle.tar.gz
