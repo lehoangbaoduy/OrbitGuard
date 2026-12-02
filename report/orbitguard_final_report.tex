@@ -1,0 +1,471 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{xurl}
+\usepackage{hyperref}
+\urlstyle{same}
+\hypersetup{
+    hidelinks,
+    breaklinks=true
+}
+
+\begin{document}
+
+\title{OrbitGuard: Adaptive Safety Margins for Multi-Agent Satellite Collision Avoidance}
+
+\author{
+\IEEEauthorblockN{
+Hoang Bao Duy Le\IEEEauthorrefmark{1},
+Kenneth Beach\IEEEauthorrefmark{2},
+Alex Munn\IEEEauthorrefmark{3},
+Ashish Kharel\IEEEauthorrefmark{4}
+}
+\IEEEauthorblockA{
+Department of Electrical Engineering and Computer Science\\
+University of Toledo, Ohio, USA\\
+EECS 4720/5720 Group Project, Final Report
+}
+\IEEEauthorblockA{
+\textit{Email:}\\
+\IEEEauthorrefmark{1}\url{hoangbaoduy.le@rockets.utoledo.edu},
+\IEEEauthorrefmark{2}\url{Kenneth.Beach@rockets.utoledo.edu},\\
+\IEEEauthorrefmark{3}\url{Alexander.Munn@rockets.utoledo.edu},
+\IEEEauthorrefmark{4}\url{akharel@rockets.utoledo.edu}
+}
+}
+
+\maketitle
+
+\begin{abstract}
+Satellite operators often decide whether to maneuver by comparing an estimated collision risk with a fixed threshold. OrbitGuard is a simulator and multi-agent reinforcement learning (MARL) framework built to test whether that safety margin should instead adapt to sensing uncertainty, local traffic density, and estimated encounter risk. It combines a two-body plus $J_2$ propagator initialized from a frozen Starlink shell snapshot, conjunction screening with a bounded risk proxy, an adaptive safety margin, a joint-action safety shield, and a shared-actor MAPPO policy trained with a centralized critic. We trained 15-satellite policies with an adaptive margin, with a fixed margin, and without a shield (three training seeds each), and evaluated them together with two non-learned baselines on 550 held-out test episodes covering normal conditions and four zero-shot distribution shifts. Both shielded policies had no collision episodes in 150 episodes each, compared with 13 of 150 for the unshielded policy and 13 of 50 for a policy that never maneuvers. The adaptive margin did not measurably outperform a tuned fixed margin. The largest difference, under tripled sensing noise (collision-or-unsafe rate 0.27 vs.\ 0.47, Wilcoxon $p=0.094$), was not significant and cost 0.88~m/s more fleet $\Delta v$ per episode, and outside the density shift the margin stayed at its floor in about 99\% of decision steps. The shield's reduction of the collision-or-unsafe rate remains significant under normal and simultaneous-conjunction conditions after a post-hoc Holm correction. All results are from simulation; we make no operational claim.
+\end{abstract}
+
+\begin{IEEEkeywords}
+satellite collision avoidance, multi-agent reinforcement learning, adaptive safety margin, safety shield, distribution shift
+\end{IEEEkeywords}
+
+\section{Introduction}
+
+Low Earth orbit (LEO) is becoming increasingly crowded. In 1978, Kessler and Cour-Palais described how collisions between orbiting objects can create debris that leads to further collisions, potentially setting off a self-reinforcing chain of events~\cite{kessler1978}. That concern makes collision avoidance an important problem for large satellite constellations. Each satellite must make decisions from tracking data that are imperfect, and every maneuver uses fuel that may be needed later.
+
+A fixed safety threshold is convenient, but it can be poorly suited to changing conditions. If position estimates are uncertain or several neighbors are nearby, a larger margin may be appropriate. When tracking is reliable and the local region is less crowded, the same margin may lead to unnecessary maneuvers. This project asks whether a safety margin that accounts for uncertainty, local density, and estimated risk can improve the balance between collision avoidance and fuel use, and whether a policy trained under one set of orbital conditions continues to work when those conditions change.
+
+OrbitGuard is the simulation and learning environment we built to investigate these questions. This final report describes the complete system and its evaluation:
+\begin{itemize}
+    \item an orbital simulator with two-body and $J_2$ dynamics whose initial conditions are drawn from distributions fitted to a frozen Starlink shell snapshot, validated against an independent propagator and against the analytic $J_2$ nodal-regression rate (Section~\ref{sec:physics_engine});
+    \item conjunction screening, a bounded risk proxy, and an adaptive safety margin (Section~\ref{sec:margin});
+    \item a joint-action safety shield that checks and, when needed, repairs the satellites' combined maneuver proposal before it is applied (Section~\ref{sec:shield});
+    \item a parameter-shared MAPPO policy trained with centralized training and decentralized execution (Section~\ref{sec:learning});
+    \item a pre-registered experimental pipeline with five compared models, four distribution shifts, a one-way freeze before the test data are read, and paired statistics (Sections~\ref{sec:experiments} and~\ref{sec:results});
+    \item an interactive replay tool that plays recorded episodes without any live training or inference (Section~\ref{sec:replay}).
+\end{itemize}
+The central hypothesis was not supported: the adaptive margin performed no better than a tuned fixed margin at the power of our experiment. The safety shield, by contrast, clearly reduced unsafe outcomes. We report the null result, its likely causes, and its limitations in Section~\ref{sec:discussion}.
+
+\section{Motivation and Problem Definition}
+\label{sec:problem}
+
+Choosing a safety margin involves a trade-off. A margin that is too small can allow a dangerous encounter to go unaddressed. A margin that is too large can trigger maneuvers for encounters that would have passed safely, consuming limited $\Delta v$. The appropriate margin may depend on the quality of the position estimates, the number of nearby satellites, and the risk associated with a particular conjunction.
+
+In OrbitGuard, we simulate $N$ satellites ($N=15$ in all main experiments; the code supports $N=10$--$20$). Every 60~s, each satellite selects one of six maneuver intents, and a fixed mapper converts each intent into a small impulse in the radial--transverse--normal (RTN) frame. Each satellite's initial $\Delta v$ budget is drawn uniformly from 1.5--2.5~m/s (mean 2.0~m/s). Its observations contain noisy estimates of its own state and of its four most threatening neighbors; the measurement uncertainty is 100~m in position and 0.1~m/s in velocity (both $1\sigma$). Agents therefore act without access to the full state, and the problem is a decentralized partially observable Markov decision process.
+
+An episode lasts six hours, corresponding to 360 control steps. A collision is recorded when the true separation between two satellites falls below their combined hard-body radius of 10~m. Our goal is to learn a shared policy that each satellite can execute using its local observation. The policy should avoid collisions, limit fuel use, and keep each satellite near its nominal orbit. The main research question is whether replacing a constant safety distance, $d_{\text{safe}}$, with a margin that changes with uncertainty, local density, and estimated risk improves this trade-off, especially when evaluation conditions differ from those used for training.
+
+\section{Related Work}
+\label{sec:related}
+
+\textbf{Conjunction assessment.}
+Operational conjunction assessment commonly estimates collision probability from the predicted miss distance and the objects' covariance information~\cite{alfriend1999}. In this project, we use a simpler bounded risk proxy and do not treat its value as a calibrated collision probability. Machine learning has also been applied to risk forecasting. For example, the ESA Collision Avoidance Challenge brought together 96 teams to predict the final risk of a conjunction two days in advance~\cite{uriot2022}. Predicting risk is related to our problem, but it does not by itself determine whether or how a satellite should maneuver.
+
+\textbf{Reinforcement learning for satellites.}
+Dolan et al.\ studied multi-agent satellite collision avoidance with limited information sharing~\cite{dolan2023}. OrbitZoo provides a multi-agent orbital environment designed around real orbital-system challenges and validated using Starlink-related data~\cite{oliveira2025}. OrbitGuard focuses on a different part of the decision process: the margin used to define a potentially unsafe encounter changes with uncertainty, local crowding, and estimated risk, and the learned policy is evaluated outside its training distribution.
+
+\textbf{Safe RL and multi-agent learning.}
+Shielding methods place a monitor between a learned policy and the environment so that unsafe actions can be intercepted~\cite{alshiekh2018}. Our shield applies this idea to the joint action of all satellites. For training, we use centralized training with decentralized execution, a common setup for multi-agent reinforcement learning~\cite{lowe2017}. Yu et al.\ found that PPO~\cite{schulman2017} with a shared policy and centralized critic is an effective cooperative baseline across a range of multi-agent tasks~\cite{yu2022}, which motivates our use of a shared actor and a centralized critic.
+
+\section{Orbital Dynamics and Environment Modeling}
+\label{sec:physics_engine}
+
+\subsection{Empirical constellation characterization}
+To make the simulation represent a realistic LEO regime rather than idealized synthetic orbits, we derived the initial-state distributions of the simulated constellation from an empirical Two-Line Element (TLE) snapshot of the operational Starlink constellation obtained from CelesTrak. The snapshot was pulled once (TLE epochs 14--17 September 2026) and frozen as a static reference dataset so that every training and evaluation run uses the same data.
+
+We parsed the raw TLE records for the entire Starlink constellation (10,702 satellites) to obtain each satellite's orbital elements: semi-major axis ($a$), eccentricity ($e$), inclination ($i$), right ascension of the ascending node ($\Omega$), argument of periapsis ($\omega$), and mean anomaly ($M$), together with the derived mean motion (rev/day) and altitude (km). This catalog was then filtered to isolate a single uniform station-keeping shell, excluding other shells and satellites in transit through it:
+\begin{itemize}
+    \item \textbf{Inclination shell isolation:} satellites are restricted to the primary mid-inclination operational band ($i \in [53.0^\circ, 53.3^\circ]$), excluding the higher-inclination polar shells ($70.0^\circ$ and $97.3^\circ$).
+    \item \textbf{Altitude filtering:} the inclination-filtered catalog has a dense operational core centered at a median altitude of 462.7~km. Restricting altitudes to $h \in [460, 466]$~km yields 3,002 active, station-keeping satellites.
+\end{itemize}
+The retained shell is tight (Fig.~\ref{fig:tle}): inclinations span $53.04^\circ$--$53.17^\circ$ (mean $53.16^\circ$), altitudes span 460.0--465.3~km, eccentricities are below $8\times10^{-4}$, and the RAAN covers the full $0^\circ$--$360^\circ$.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig_tle_shell.pdf}
+\caption{The frozen 3,002-satellite Starlink shell. (a)~Altitude and (b)~inclination are tightly clustered. (c)~RAAN covers the full circle, but the mean anomaly clusters near $270^\circ$: for 99\% of satellites $\omega + M$ is within $20^\circ$ of zero, because each TLE's epoch falls at that satellite's ascending-node crossing. The snapshot's phase angles therefore carry no information about along-track spacing, which is why the simulator samples $\Omega$, $\omega$, and $M$ uniformly.}
+\label{fig:tle}
+\end{figure*}
+
+The snapshot is used to fit sampling distributions, not as trajectories to replay. For each episode, the altitude, inclination, and eccentricity of every satellite are drawn from normal distributions fitted to the shell and clipped to its observed range, while $\Omega$, $\omega$, and $M$ are drawn uniformly over $[0, 2\pi)$. Each episode is therefore a new constellation with realistic orbital parameters, which avoids overfitting to memorized flight paths. We describe this as real-data-derived initialization; no policy was trained on real satellite telemetry.
+
+\subsection{Reference frame and epoch conventions}
+State propagation is performed in a geocentric, non-rotating Cartesian Earth-centered inertial (ECI) frame, produced by the standard classical-elements-to-Cartesian conversion~\cite{vallado2013} and treated as equivalent to the True Equator Mean Equinox (TEME) frame of the source TLEs. In this frame, the $+z$-axis is aligned with Earth's rotational axis, the $xy$-plane coincides with the equatorial plane, and the $+x$-axis points toward the vernal equinox.
+
+Lunar and solar gravity exert a torque on Earth's equatorial bulge, which makes Earth's rotation axis precess; the full cycle takes about 26,000 years. Frames tied to the equator and equinox of different dates, such as TEME and the J2000 frame, therefore differ by a slow rotation. Over the six-hour (21,600~s) simulation horizon this rotation is negligible. Moreover, the simulator never propagates a real satellite from its TLE epoch: every episode starts at an internal time $t=0$ from freshly sampled elements, so no epoch alignment or TEME-to-J2000 conversion is needed, and the element-to-Cartesian conversion provides a consistent inertial frame.
+
+\subsection{Equations of motion and numerical integration}
+For a constellation of $N$ spacecraft, the state matrix $\mathbf{X} \in \mathbb{R}^{N \times 6}$ tracks position $\mathbf{r}_k = [x_k, y_k, z_k]^\top$ and velocity $\mathbf{v}_k = [\dot{x}_k, \dot{y}_k, \dot{z}_k]^\top$ in SI units, with $\mu = 3.986004418 \times 10^{14}$~m$^3$/s$^2$ and $R_E = 6{,}378{,}137.0$~m. The gravitational acceleration on each satellite combines central Newtonian attraction with the second zonal harmonic ($J_2 = 1.08262668 \times 10^{-3}$):
+\begin{equation}
+    \mathbf{a}_{\text{total}} = \mathbf{a}_{\text{2body}} + \mathbf{a}_{J_2},
+\end{equation}
+where the central two-body acceleration is
+\begin{equation}
+    \mathbf{a}_{\text{2body}} = -\frac{\mu}{\|\mathbf{r}\|^3}\mathbf{r}
+\end{equation}
+and the $J_2$ perturbation, which accounts for Earth's oblate equatorial bulge, is in Cartesian coordinates
+\begin{equation}
+    \mathbf{a}_{J_2} = -\frac{3}{2} \frac{J_2 \mu R_E^2}{\|\mathbf{r}\|^5}
+    \begin{bmatrix}
+        x \left(1 - \frac{5z^2}{\|\mathbf{r}\|^2}\right) \\[6pt]
+        y \left(1 - \frac{5z^2}{\|\mathbf{r}\|^2}\right) \\[6pt]
+        z \left(3 - \frac{5z^2}{\|\mathbf{r}\|^2}\right)
+    \end{bmatrix}.
+\end{equation}
+
+In LEO, $J_2$ is roughly three orders of magnitude larger than the higher-order zonal harmonics ($J_3$, $J_4$). It drives secular nodal regression, causing prograde orbital planes ($i < 90^\circ$) to precess westward at the rate given by the secular solution of Lagrange's planetary equations:
+\begin{equation}
+    \dot{\Omega} = -\frac{3}{2} J_2 \left(\frac{R_E}{a(1 - e^2)}\right)^2 n \cos i, \quad n = \sqrt{\frac{\mu}{a^3}}.
+    \label{eq:nodal_regression}
+\end{equation}
+For the $53.16^\circ$, $a \approx 6{,}841$~km Starlink shell, this gives $\dot{\Omega} \approx -4.68^\circ$/day. The equations of motion are integrated for all $N$ satellites simultaneously with a vectorized fourth-order Runge--Kutta (RK4) solver using a physics step of $\Delta t_{\text{physics}} = 10$~s, i.e., six sub-steps per $\Delta t_{\text{control}} = 60$~s agent decision interval. Collisions are checked against ground-truth states at every physics step, because two satellites with a relative speed near 2~km/s can travel about 120~km during a single control step.
+
+\subsection{Actuation, phasing mechanics, and sensing noise}
+Avoidance maneuvers are commanded in each spacecraft's local RTN frame and rotated into ECI coordinates as instantaneous velocity impulses. The six intents are: no maneuver; raise orbit ($+T$, 0.1~m/s); lower orbit ($-T$, 0.1~m/s); phase forward ($-T$, 0.05~m/s); phase backward ($+T$, 0.05~m/s); and a radial adjustment ($+R$, 0.1~m/s). Along-track phasing exploits the relationship between orbital period and semi-major axis ($P^2 \propto a^3$):
+\begin{itemize}
+    \item \textbf{Forward phasing (retrograde burn, $-\Delta v_T$):} reducing tangential velocity lowers orbital energy and the semi-major axis, which shortens the period and advances the satellite ahead of its unperturbed phase.
+    \item \textbf{Backward phasing (prograde burn, $+\Delta v_T$):} increasing tangential velocity raises the orbit, which lengthens the period and delays the satellite's arrival at a conjunction point.
+\end{itemize}
+
+To reflect ground-based tracking uncertainty, observations are corrupted with zero-mean Gaussian measurement noise ($\sigma_r = 100$~m in position, $\sigma_v = 0.1$~m/s in velocity). Ground truth, observations, beliefs, and predictions are kept on separate code paths: the belief functions raise an error if they receive ground-truth state, which guards against accidental information leakage. Each satellite is modeled as a sphere with a hard-body radius of $R_{\text{HBR}} = 5$~m (representing a spacecraft span of about 10~m including solar arrays), so a collision occurs when the center-to-center separation falls below $d_{ij} < 10$~m.
+
+\subsection{Conjunction scenario generation}
+Because $N=15$ satellites spread over a full $360^\circ$ shell rarely come close to each other by chance, training scenarios contain controlled conjunctions. To inject one, we first choose the time of closest approach (TCA) and the miss distance, construct the relative velocity at that point, and propagate one satellite backward to the episode start; this is possible because the modeled acceleration depends only on position. Training episodes are benign (30\%), contain one injected conjunction (50\%), or contain two (20\%).
+
+\subsection{Physics validation}
+Before RL training, the propagator was validated against two independent benchmarks, which are part of the automated test suite (Fig.~\ref{fig:physics}):
+\begin{enumerate}
+    \item \textbf{Two-body ephemeris verification:} with $J_2$ disabled, RK4 trajectories were compared with Skyfield's analytic Keplerian propagation~\cite{rhodes2019} for seven element sets (including the shell orbit, an $e=0.1$ orbit, a $97^\circ$ orbit, and a near-equatorial orbit). Position errors are below 0.02~m after 6,000~s and below 0.08~m after 21,600~s (about four orbits); the test tolerance is 10~m. Specific orbital energy $\mathcal{E} = \frac{v^2}{2} - \frac{\mu}{r}$ and angular momentum are conserved to a relative drift of about $10^{-10}$ over six hours.
+    \item \textbf{Secular precession verification:} with $J_2$ enabled, the simulated nodal regression rate $\Delta\Omega/\Delta t$ was compared directly with Eq.~\eqref{eq:nodal_regression} rather than with full SGP4 ephemerides, which isolates the accuracy of the $J_2$ model from unmodeled drag and higher-order harmonics. For the shell orbit the simulated rate is $-4.70^\circ$/day against the analytic $-4.68^\circ$/day, a 0.5\% difference (the test tolerance is 2\%).
+\end{enumerate}
+Additional tests confirm that the integration error shrinks as the time step is reduced, with an observed convergence order close to four.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig_physics_validation.pdf}
+\caption{Propagator validation on the shell orbit ($a \approx 6{,}841$~km, $i = 53.16^\circ$, RK4 with a 10~s step). (a)~Position difference from Skyfield's analytic two-body solution over the six-hour episode horizon. (b)~Relative drift of specific orbital energy, two-body. (c)~With $J_2$ enabled, the simulated RAAN (circles, every 6~h) follows the analytic secular rate of Eq.~\eqref{eq:nodal_regression} (dashed) over five days.}
+\label{fig:physics}
+\end{figure*}
+
+\section{Conjunction Assessment and the Adaptive Margin}
+\label{sec:margin}
+
+\subsection{Screening and risk}
+At $N=15$, screening checks all 105 satellite pairs. For each pair, we predict the closest approach over a 30~min lookahead window from belief states, take the smallest sampled separation, and refine it with a local quadratic fit; this improves the estimate by about 2~km over the 10~s samples alone. The risk value is a bounded proxy, not a collision probability. It normalizes the predicted miss distance $d_{\min}$ by the combined relative position uncertainty $\sigma_{\text{rel}}$ and applies a logistic curve:
+\begin{equation}
+    z = \frac{d_{\min}}{\sigma_{\text{rel}} + \epsilon}, \qquad R = \frac{1}{1 + e^{-k(z_0 - z)}},
+    \label{eq:risk}
+\end{equation}
+with $\epsilon = 1$~m, $z_0 = 3$, and $k = 1.5$, so that $R \in [0,1]$ and $R = 0.5$ when the miss distance is three combined standard deviations.
+
+\subsection{Adaptive safety margin}
+The safety margin for each pair is
+\begin{equation}
+ d_{\text{safe}} = \operatorname{clip}\!\left(
+ d_{\text{base}}(1 + \alpha\Sigma + \beta\rho + \gamma R),
+ d_{\min}^{\text{clip}}, d_{\max}^{\text{clip}}\right),
+ \label{eq:margin}
+\end{equation}
+where $\Sigma = \sigma_{\text{rel}}/d_{\text{base}}$ is the normalized combined uncertainty and $\rho$ represents local crowding: the number of other satellites within 50~km of the pair's midpoint, divided by 5 and capped at 1. We use $d_{\text{base}} = 1{,}000$~m and clip the margin to $[d_{\min}^{\text{clip}}, d_{\max}^{\text{clip}}] = [200, 5000]$~m. The initial coefficients were $\alpha = \gamma = 1$ and $\beta = 0.5$; the validation grid search (Section~\ref{sec:experiments}) selected $\alpha = 0.5$, $\beta = 0.25$, and $\gamma = 0.5$, which all final models use. The margin is computed strictly after risk, uncertainty, and density, so it never feeds back into its own inputs.
+
+With nominal noise, $\sigma_{\text{rel}} \approx \sqrt{2}\times 100 \approx 141$~m, so when $\rho = 0$ and $R \approx 0$ the tuned margin equals $1000(1 + 0.5 \times 0.141) \approx 1071$~m. This floor becomes important when interpreting the results. The Fixed-Margin model uses a constant $d_{\text{safe}} = 1{,}071$~m, the mean of the tuned adaptive margin over validation scenarios without maneuvers, so both arms start from the same typical value.
+
+\section{Joint-Action Safety Shield}
+\label{sec:shield}
+
+All satellites propose an intent at the same time, so the shield judges the joint proposal before anything is applied:
+\begin{enumerate}
+    \item each intent is mapped to a $\Delta v$ from the satellite's belief state;
+    \item capability is checked (per-action limit, remaining budget, whether the thruster is enabled), and violating burns are rejected rather than silently capped;
+    \item each satellite's belief state plus its burn is propagated over the lookahead window;
+    \item every pair is checked for a predicted collision, a new conjunction, a worsened risk, or a violation of $d_{\text{safe}}$, and every satellite for its mission-deviation limit;
+    \item if no violation involves a controllable satellite, the proposal is approved;
+    \item otherwise, a repair search runs over the satellites involved in a violation: exact enumeration of all $6^m$ combinations when $m \le 4$ satellites are involved (at most 1,296), and a beam search of width 50 for larger groups;
+    \item the approved joint action is applied.
+\end{enumerate}
+Satellite dynamics are uncoupled, so each (satellite, intent) trajectory is propagated at most once per call and joint assignments are scored by pairwise lookups. Candidates are ranked lexicographically: feasible before infeasible, then lower total predicted risk, then less remaining intrusion into the margin, then lower $\Delta v$, with deterministic tie-breaking. Satellites not involved in a violation keep their proposed action, because cancelling their burns could re-create a conjunction they were already resolving. When no feasible repair exists, the least risky capability-valid assignment is approved and the step is reported as infeasible; ``do nothing'' is never an automatic fallback.
+
+The shield uses only belief states and takes the margin as an injected function, so the Fixed-Margin variant is a configuration change rather than a separate implementation. It is active during training for the shielded models: the environment applies the shield-approved action, while the agent's safety and coordination reward terms are computed from its own proposal, so it is still penalized for proposing unsafe actions. The no-shield model is a separately trained policy, not the same weights with the shield switched off. The shield is a simulated safety filter that acts on noisy beliefs; it is not a formal guarantee.
+
+\section{Learning Problem and Training}
+\label{sec:learning}
+
+\subsection{Observations and reward}
+Each satellite observes a fixed-size vector of 54 values: its own estimated position and velocity, remaining $\Delta v$, mission deviation, per-action $\Delta v$ limit, and thruster status (10 values); four neighbor slots, each holding relative position and velocity in the satellite's RTN frame, risk, $d_{\text{safe}}$, uncertainty, and a validity flag (40 values); and a summary of all neighbors (number of threatening neighbors, maximum and total risk, minimum normalized separation). Neighbor slots are ordered by predicted risk rather than distance, so a more distant but riskier satellite comes first, and never by satellite index, so the policy cannot learn persistent identities.
+
+The reward for agent $i$ is
+\begin{equation}
+ R_i = w_1 R_{\text{safety}} + w_2 R_{\text{mission}}
+       - w_3\lVert\Delta v_i\rVert - w_4 C_{\text{coord}},
+ \label{eq:reward}
+\end{equation}
+with an additional penalty of $-100$ for a collision. The safety term is based on the clipped minimum pairwise margin, rather than an average, so a single dangerous encounter cannot be hidden by several safe ones. The mission term is the negative weighted deviation of the satellite's orbital elements ($a$, $e$, $i$, $M$, equal weights) from a shadow trajectory in which it does not maneuver; the shadow is necessary because $J_2$ alone changes an unmaneuvered satellite's osculating semi-major axis by about 12.4~km over six hours. The coordination term $C_{\text{coord}}$ penalizes increases in total constellation risk and is clipped at 1 so that a single step cannot dominate the gradient. The final weights are $w_1 = 1$, $w_2 = 0.3$, $w_3 = 5$, and $w_4 = 1.5$ (the latter selected by the grid search).
+
+\subsection{MAPPO with a centralized critic}
+All satellites share one actor, a $128\times128$ network that receives only the local observation. During training, a $256\times256$ critic receives the agent's own observation together with a global state made of every satellite's local observation, an alive flag for each satellite, and the fraction of the episode remaining; this information is not available to the actor at execution time. Including the time remaining makes the fixed six-hour horizon a Markov terminal for the critic. We use RLlib~\cite{liang2018} with a PettingZoo~\cite{terry2021} environment and the hyperparameters: learning rate $5\times10^{-4}$, discount $\gamma = 0.95$, GAE $\lambda = 0.95$, clip 0.2, entropy coefficient 0.005, batch 4,000, minibatch 256, and 10 optimization epochs per batch.
+
+The critic input was chosen by a pre-registered A/B test. With the global state alone, the critic's explained variance averaged 0.033 over training iterations 16--25 at $N=15$; with the agent's own observation added it averaged 0.214, and both arms had no validation collisions, so the second input was adopted. In the nine final trainings, explained variance averaged 0.30--0.39 over the last ten iterations, compared with 0.01--0.04 in earlier $N=15$ runs whose critic received only the global state.
+
+\subsection{Two-satellite gate}
+Before scaling up, we required the pipeline to pass a two-satellite check with four criteria fixed in advance, judged on 40 held-out episodes against a policy that never maneuvers: (1) no more collision episodes than the baseline, (2) at most 25\% of the available $\Delta v$, (3) at least the baseline's mean return, and (4) maneuvers concentrated on threatening steps (neighbor risk above 0.5). The first training run avoided collisions but maneuvered on 84\% of steps and exhausted its fuel. We traced this to two problems: RLlib's default value-function clip of 10 was too small for returns near 100, which prevented the critic from learning, and fuel cost was applied only when a maneuver occurred, so the policy received little signal about conserving fuel. After correcting both and setting $w_3 = 5$ and $\gamma = 0.95$, the gate passed. It was re-run with the final reward and critic and passed all four criteria again: no collision episodes against 4 of 40 for the baseline, and a mean return per agent of 322 against 271.
+
+\section{Experimental Design}
+\label{sec:experiments}
+
+\subsection{Compared models}
+Five models are compared, each selected by a single configuration key:
+\begin{itemize}
+    \item \textbf{No-Maneuver:} never burns.
+    \item \textbf{Rule-Based:} burns tangentially away from a neighbor whose risk exceeds 0.5.
+    \item \textbf{Fixed-Margin MAPPO:} MAPPO with the shield and the constant 1,071~m margin.
+    \item \textbf{Adaptive MAPPO:} the proposed method, MAPPO with the shield and the adaptive margin.
+    \item \textbf{Adaptive MAPPO without shield:} the shield ablation, trained and evaluated with the shield disabled.
+\end{itemize}
+Each learned model was trained for 50 iterations with $N=15$ under three training seeds (nine trainings in total).
+
+\subsection{Distribution shifts}
+Policies are trained only under normal conditions and evaluated zero-shot under four shifts:
+\begin{itemize}
+    \item \textbf{Noise increase:} sensing noise tripled ($\sigma_r = 300$~m, $\sigma_v = 0.3$~m/s).
+    \item \textbf{Density increase:} instead of spreading satellites around the shell, $\Omega$, $\omega$, and $M$ are drawn from normal distributions with a standard deviation of 0.015~rad ($0.86^\circ$) around a random common center, which packs the same 15 satellites into a local neighborhood.
+    \item \textbf{Simultaneous conjunctions:} three injected conjunctions per episode (training has at most two).
+    \item \textbf{Capability reduction:} two satellites lose their thrusters and two keep only 25\% of their budget. The disabled satellites are the primaries of injected conjunctions and the reduced ones their partners, so every injected encounter keeps at least one maneuverable satellite and the shift tests whether the others compensate.
+\end{itemize}
+The shift magnitudes were reviewed and signed off by the team member responsible for astrophysics before the results were analyzed.
+
+\subsection{Seeds, tuning, and the one-way freeze}
+Training, validation (50 seeds), and test scenario seeds come from disjoint pools. Each condition uses 10 test scenario seeds, matched across all models to allow paired comparisons. Each learned model is evaluated with each of its three training seeds (30 episodes per condition) and each baseline once (10 episodes per condition), for 550 test episodes in total.
+
+Before any of the final runs, the team wrote down the compute plan: retrain all models on the final code, run the critic A/B test, tune on the validation split, retrain with the tuned values, then freeze and test. The grid search evaluated eight points (three margin shapes $\times$ two coordination weights, plus two $\Delta v$-cost variants), each trained for 25 iterations and scored on 20 validation episodes. Every grid point had zero collision and zero unsafe episodes, so the score reduced to $\Delta v$ use, and the most fuel-efficient point was selected. After the validation pass, a one-way freeze recorded the code commit, a digest of the configuration, and a hash of every actor's weights before the test pool was read; the test sweep refuses to run against anything that does not match the freeze.
+
+\subsection{Metrics and statistics}
+We report the fraction of episodes with a collision, and the \emph{collision-or-unsafe rate}: the fraction of episodes in which a collision occurred or some pair's closest approach fell inside the reference margin. To score every model with the same yardstick, ``unsafe'' always uses the adaptive margin with the original (untuned) coefficients, about 1,141~m at nominal noise. We also report fleet $\Delta v$ per episode and shield interventions per step. Comparisons use paired Wilcoxon signed-rank tests~\cite{wilcoxon1945} over the 10 matched scenario seeds, averaging a learned model's three training seeds per scenario. The pre-registered plan fixed no headline test or correction, so after the sweep we declared two families of five tests each (adaptive vs.\ fixed and adaptive vs.\ no shield, one per condition), applied the Holm correction~\cite{holm1979} within each family, and added a two-stage cluster bootstrap (scenario seeds, then training seeds; 10,000 resamples) as a sensitivity check. These choices are post hoc, and everything outside the two families is descriptive.
+
+\section{Results}
+\label{sec:results}
+
+Tables~\ref{tab:cu} and~\ref{tab:dv} and Figs.~\ref{fig:unsafe} and~\ref{fig:dv} summarize the 550 test episodes, all of which completed without error. Table~\ref{tab:confirm} gives the two families of paired comparisons.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig_results_unsafe.pdf}
+\caption{Collision-or-unsafe rate on the test split by model and condition (learned models: 30 episodes per bar; baselines: 10). The two shielded models (Fixed-Margin and Adaptive MAPPO) are close to each other in every condition, and both are well below the unshielded policy. Exact values are in Table~\ref{tab:cu}.}
+\label{fig:unsafe}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig_results_dv.pdf}
+\caption{Mean fleet $\Delta v$ per episode (all 15 satellites) by model and condition. The learned models spend more fuel than the baselines, and the shielded models more than the unshielded one. Exact values are in Table~\ref{tab:dv}.}
+\label{fig:dv}
+\end{figure*}
+
+\begin{table}[t]
+\centering
+\caption{Collision-or-unsafe rate on the test split (collision episodes in parentheses). Learned models: 30 episodes per cell; baselines: 10.}
+\label{tab:cu}
+\small
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+ & Normal & Noise & Density & Simult. & Capab. \\
+\midrule
+No-Maneuver   & 0.90 (1) & 0.70 (0) & 0.90 (2) & 1.00 (5) & 0.90 (5) \\
+Rule-Based    & 0.80 (0) & 0.30 (0) & 0.90 (0) & 1.00 (0) & 0.90 (0) \\
+Fixed-Margin  & 0.00 (0) & 0.47 (0) & 0.40 (0) & 0.10 (0) & 0.40 (0) \\
+Adaptive      & 0.00 (0) & 0.27 (0) & 0.37 (0) & 0.10 (0) & 0.43 (0) \\
+No shield     & 0.57 (2) & 0.63 (0) & 0.90 (1) & 1.00 (4) & 0.70 (6) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{Mean fleet $\Delta v$ per episode (m/s) and, for the shielded models, shield interventions per step}
+\label{tab:dv}
+\small
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+ & Normal & Noise & Density & Simult. & Capab. \\
+\midrule
+No-Maneuver   & 0.00 & 0.00 & 0.00 & 0.00 & 0.00 \\
+Rule-Based    & 0.74 & 1.54 & 1.26 & 1.64 & 0.48 \\
+Fixed-Margin  & 2.01 & 1.84 & 4.70 & 4.32 & 0.58 \\
+Adaptive      & 1.79 & 2.72 & 5.39 & 4.29 & 0.62 \\
+No shield     & 1.22 & 0.92 & 4.05 & 2.92 & 0.45 \\
+\midrule
+\multicolumn{6}{@{}l}{\textit{Shield interventions per step}} \\
+Fixed-Margin  & 0.03 & 0.04 & 0.13 & 0.07 & 0.03 \\
+Adaptive      & 0.03 & 0.05 & 0.16 & 0.07 & 0.04 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{Paired comparisons of the collision-or-unsafe rate (post-hoc families, Holm-corrected within each)}
+\label{tab:confirm}
+\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Condition & Difference & Wilcoxon $p$ & Holm $p$ & Bootstrap 95\% CI \\
+\midrule
+\multicolumn{5}{@{}l}{\textit{Adaptive $-$ Fixed-Margin}} \\
+Normal        & 0.000    & 1.000 & 1.000 & -- \\
+Noise         & $-0.200$ & 0.094 & 0.469 & $[-0.467, 0.033]$ \\
+Density       & $-0.033$ & 1.000 & 1.000 & contains 0 \\
+Simult.       & 0.000    & 1.000 & 1.000 & -- \\
+Capab.        & $+0.033$ & 1.000 & 1.000 & contains 0 \\
+\midrule
+\multicolumn{5}{@{}l}{\textit{Adaptive $-$ No shield}} \\
+Normal        & $-0.567$ & 0.008 & 0.031 & $[-0.833, -0.300]$ \\
+Noise         & $-0.367$ & 0.031 & 0.094 & $[-0.633, -0.100]$ \\
+Density       & $-0.533$ & 0.031 & 0.094 & $[-0.833, -0.233]$ \\
+Simult.       & $-0.900$ & 0.004 & 0.020 & $[-1.000, -0.700]$ \\
+Capab.        & $-0.267$ & 0.172 & 0.172 & $[-0.600, 0.067]$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Adaptive vs.\ fixed margin}
+The central comparison is inconclusive. Neither margin arm had a collision episode in any condition (0 of 150 each). Their collision-or-unsafe rates are identical under normal and simultaneous-conjunction conditions and within one episode of each other under density increase and capability reduction. The largest directional difference is under the noise shift (0.27 vs.\ 0.47), but it is not significant ($p = 0.094$; Holm-corrected 0.469), and the adaptive policy used significantly more fuel there (+0.88~m/s per episode, 95\% CI $[0.22, 1.54]$, $p = 0.037$). We therefore cannot claim that the adaptive margin improves the safety--efficiency trade-off; we can only say that no difference was detected at this power.
+
+The step logs show why the two arms behave so similarly. The adaptive margin sat at its floor of 1,070.7~m in 99.5\% of normal-condition decision steps, 99.0\% under simultaneous conjunctions, and 99.1\% under capability reduction. Only the density shift moved it often (at the floor in 50.6\% of steps, mean 1,107~m). Under the noise shift, the higher $\sigma_{\text{rel}}$ raised the floor to 1,212~m (98.4\% of steps at it). In other words, the density and risk terms of Eq.~\eqref{eq:margin} were almost never active, and the noise result compares a margin of about 1,212~m with one of 1,071~m.
+
+\subsection{Shield ablation}
+The shield is the clearest effect in the study. Shielded training lowered the collision-or-unsafe rate in all five conditions (raw $p < 0.05$ in four of five) and the shielded policy had no collision episodes in 150, against 13 of 150 without the shield. After the Holm correction, the reduction remains significant under normal ($-0.567$, $p = 0.031$) and simultaneous-conjunction ($-0.900$, $p = 0.020$) conditions, and the bootstrap intervals exclude zero in four of five conditions. Per condition, the difference in collision episodes alone is not significant ($p \ge 0.125$), so we claim an effect on the collision-or-unsafe rate, not on collisions alone. The shield costs fuel: the shielded policy used 0.17--1.80~m/s more per episode. It intervened on 0.03--0.16 agent decisions per step, so it corrects the policy occasionally rather than replacing it.
+
+\subsection{Non-learned baselines}
+Adaptive MAPPO had a lower collision-or-unsafe rate than No-Maneuver in all five conditions ($p = 0.004$--$0.031$) and than Rule-Based in four (the exception is the noise shift, $p = 0.73$), always at a higher fuel cost (+0.14 to +5.39~m/s). Rule-Based never collided but frequently came inside the reference margin. No-Maneuver collided in 13 of its 50 episodes.
+
+\subsection{Behavior under distribution shift}
+Graceful degradation under shift is not demonstrated. Both margin arms have a collision-or-unsafe rate of zero under normal conditions, so the planned degradation ratio (shifted rate divided by normal rate) is undefined for them; the absolute rates rise to 0.10--0.47 under the shifts. Each condition draws its own test seeds, so normal-vs.-shift contrasts are unpaired. Two mechanisms contribute to the shielded models' unsafe episodes. First, most shielded episodes contain at least one step in which no feasible repair existed (for the adaptive model: 70\% of normal episodes, 67\% noise, 90\% density, 97\% simultaneous, and 77\% capability reduction). Second, the fuel budget ran out in 16 of 30 density and 25 of 30 capability-reduction episodes. Under the noise shift, the shield also acts on beliefs whose error grows with the noise. We have not apportioned the unsafe episodes between these causes.
+
+\section{Replay Visualization and Reproducibility}
+\label{sec:replay}
+
+\subsection{Interactive replay}
+OrbitGuard includes a Dash/Plotly replay application that loads recorded episodes from disk and plays them without any live training or inference. It shows the satellites on a 3D Earth, conjunction lines between threatened pairs, and markers for maneuvers, high-risk steps, margin violations, and collisions; a collided satellite stops at its impact point. Side panels plot fleet fuel and conjunction risk over time, and an inspector shows a single satellite's history. For each scenario the viewer can switch between three policies (no avoidance, the policy before training, and after training) and between shield on and off, with every setting starting from the same initial state. For context, it also shows how many of the corresponding final-test episodes ended in a collision.
+
+Fig.~\ref{fig:replay} shows one recorded scenario under two policies at the same moment.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig_replay.pdf}
+\caption{The replay tool on development scenario \texttt{normal:20007} at T+155~min. (a)~With no avoidance, satellites S11 and S13 collide. (b)~The trained Adaptive MAPPO policy with the shield, from the same initial state: the same pair's predicted closest approach is 16.5~km, all 15 satellites are nominal, and the fleet used 2.50~m/s over the episode (43 maneuvers, 8 shield interventions). The scenario was chosen after seeing its outcome and illustrates the system; it is not evidence.}
+\label{fig:replay}
+\end{figure*}
+
+For demonstration, we recorded seven scenarios in up to five settings each. They were chosen from validation and development seeds after seeing their outcomes, because collisions are rare at $N=15$, so they illustrate the system and are not evidence. In six of the seven, doing nothing leads to a collision, while the trained policy with the shield avoids all of them; in one, the trained policy without the shield collides and the shield prevents it. During the search we also found a development scenario under capability reduction in which the trained, shielded policy still collided. We report it here because it shows that the shield is not a guarantee.
+
+\subsection{Reproducibility and testing}
+Every episode log records the code commit, configuration digest, and actor-weight hash. To check that the results can be reproduced, we cloned the frozen commit into a fresh directory, installed it from the lock file, and re-ran the whole pipeline with the same checkpoints and tuned configuration. All 110 validation and 550 test episodes matched the originals on every logged field except timing and file paths (34 of 37 fields, including every metric and a hash of each per-step log), and the result tables matched byte for byte. Reproduction therefore requires the repository plus the stored training checkpoints and tuned configuration. The code base has more than 1,700 automated tests, including seven end-to-end acceptance suites covering benign orbits, a single conjunction, the adaptive margin, training on the real environment, the shield, reproducibility, and distribution shift.
+
+\section{Discussion and Limitations}
+\label{sec:discussion}
+
+The main hypothesis was not supported, and the step logs suggest a specific reason: under the tuned coefficients, the adaptive margin rarely left its uncertainty-only floor, so in four of five conditions the comparison was effectively between two nearly constant margins of similar size. A fair test of adaptivity would need scenarios in which local density and risk vary much more, or coefficients chosen to make those terms matter. Several further limitations apply to every number in this report:
+\begin{itemize}
+    \item \textbf{Low power.} Three training seeds and 10 scenario seeds per condition; with all 80 paired tests in the full results table, a Holm correction over the whole table leaves no $p$ below 0.05.
+    \item \textbf{Tuning.} The grid selected only on fuel use because every point was perfectly safe on 20 validation episodes. The adaptive coefficients were tuned, while the fixed constant was only matched to the tuned adaptive mean; no separate sweep was run for the fixed arm, and there is no fixed-margin control at the 1,212~m that the adaptive margin used under noise.
+    \item \textbf{One yardstick.} ``Unsafe'' is scored against the untuned adaptive margin (about 1,141~m), which is stricter than the 1,071~m margins the policies use under nominal noise and looser than the 1,212~m that the adaptive margin used under the noise shift.
+    \item \textbf{Mission deviation} is computed from beliefs and grows with sensing noise even for a satellite that never maneuvers, so it is not a reliable mission-performance measure under the noise shift.
+    \item \textbf{Simplified physics and sensing.} Two-body plus $J_2$ only (no drag, higher harmonics, or third bodies), impulsive burns, Gaussian noise of fixed size, and a risk proxy that is not a calibrated collision probability. Results are for $N=15$ only.
+\end{itemize}
+Future work includes a fixed-margin arm at the adaptive margin's noise-shift value, ablations of the density and risk terms in scenarios where they are active, a mission-deviation metric based on ground truth, re-scoring safety under each model's own margin, and larger constellations; each would need a new held-out test pool. None of these results implies operational readiness or a real-world collision-avoidance guarantee.
+
+\section{Conclusion}
+
+OrbitGuard provides a validated orbital simulator, an adaptive safety margin, a joint-action safety shield, a MAPPO training pipeline, a frozen and reproducible evaluation protocol, and an interactive replay tool for studying multi-satellite collision avoidance under uncertainty. In our 15-satellite experiments, the safety shield clearly reduced unsafe outcomes, and both shielded policies avoided every collision in the test set. The adaptive margin, however, performed no better than a tuned fixed margin. Its own logs show that it rarely adapted, which makes this a well-characterized null result and points to the conditions under which the question should be tested next.
+
+\section{Team Contributions}
+\label{sec:team}
+
+\textbf{Kenneth Beach} led the astrophysics side of the project: characterizing and filtering the Starlink TLE catalog, the reference-frame and epoch analysis, the equations of motion, phasing mechanics, sensing and hard-body parameters, and the validation of the propagator (Section~\ref{sec:physics_engine}). He also reviewed and signed off the physical parameters of the simulator and the distribution shifts.
+
+\textbf{Hoang Bao Duy Le} implemented the simulator, sensing and belief layers, adaptive margin, conjunction scenario injection, maneuver mapper, observations, and environment. He also reviewed teammates' branches and carried out the training adjustments for the two-satellite gate. After the midterm, he carried out all remaining work:
+\begin{itemize}
+    \item the joint-action safety shield and its bounded repair search;
+    \item the baselines and the four distribution shifts;
+    \item the revised reward and the centralized critic, including the critic A/B test;
+    \item scaling training to 15 satellites;
+    \item the validation grid search and the pre-registered experimental pipeline (disjoint seed pools, one-way freeze, run provenance, and the paired statistics);
+    \item the final training and test runs, and the fresh-checkout reproduction;
+    \item the interactive replay tool and the figures in this report.
+\end{itemize}
+
+\textbf{Alex Munn} implemented conjunction screening, closest-approach interpolation, collision detection, and the risk proxy. He then worked on the reward function and the initial MAPPO training pipeline.
+
+\begin{thebibliography}{99}
+
+\bibitem{kessler1978}
+D. J. Kessler and B. G. Cour-Palais, ``Collision frequency of artificial satellites: The creation of a debris belt,'' \textit{J. Geophys. Res.}, vol. 83, no. A6, pp. 2637--2646, 1978.
+
+\bibitem{alfriend1999}
+K. T. Alfriend, M. R. Akella, J. Frisbee, J. L. Foster, D.-J. Lee, and M. Wilkins, ``Probability of collision error analysis,'' \textit{Space Debris}, vol. 1, no. 1, pp. 21--35, 1999.
+
+\bibitem{uriot2022}
+T. Uriot \textit{et al.}, ``Spacecraft collision avoidance challenge: Design and results of a machine learning competition,'' \textit{Astrodynamics}, vol. 6, no. 2, pp. 121--140, 2022.
+
+\bibitem{dolan2023}
+S. Dolan, S. Nayak, and H. Balakrishnan, ``Satellite navigation and coordination with limited information sharing,'' in \textit{Proc. Learning for Dynamics and Control (L4DC)}, PMLR, vol. 211, 2023.
+
+\bibitem{oliveira2025}
+A. Oliveira, K. Dyreby, F. Caldas, and C. Soares, ``OrbitZoo: Real orbital systems challenges for reinforcement learning,'' arXiv:2504.04160, 2025.
+
+\bibitem{alshiekh2018}
+M. Alshiekh, R. Bloem, R. Ehlers, B. K\"onighofer, S. Niekum, and U. Topcu, ``Safe reinforcement learning via shielding,'' in \textit{Proc. AAAI Conf. Artificial Intelligence}, 2018, pp. 2669--2678.
+
+\bibitem{lowe2017}
+R. Lowe, Y. Wu, A. Tamar, J. Harb, P. Abbeel, and I. Mordatch, ``Multi-agent actor-critic for mixed cooperative-competitive environments,'' in \textit{Advances in Neural Information Processing Systems}, vol. 30, 2017.
+
+\bibitem{schulman2017}
+J. Schulman, F. Wolski, P. Dhariwal, A. Radford, and O. Klimov, ``Proximal policy optimization algorithms,'' arXiv:1707.06347, 2017.
+
+\bibitem{yu2022}
+C. Yu \textit{et al.}, ``The surprising effectiveness of PPO in cooperative multi-agent games,'' in \textit{Advances in Neural Information Processing Systems}, vol. 35, pp. 24611--24624, 2022.
+
+\bibitem{rhodes2019}
+B. Rhodes, ``Skyfield: High precision research-grade positions for planets and Earth satellites generator,'' Astrophysics Source Code Library, ascl:1907.024, 2019.
+
+\bibitem{vallado2013}
+D. A. Vallado, \textit{Fundamentals of Astrodynamics and Applications}, 4th ed. Hawthorne, CA, USA: Microcosm Press, 2013.
+
+\bibitem{liang2018}
+E. Liang \textit{et al.}, ``RLlib: Abstractions for distributed reinforcement learning,'' in \textit{Proc. Int. Conf. Machine Learning (ICML)}, PMLR, vol. 80, 2018, pp. 3053--3062.
+
+\bibitem{terry2021}
+J. K. Terry \textit{et al.}, ``PettingZoo: Gym for multi-agent reinforcement learning,'' in \textit{Advances in Neural Information Processing Systems}, vol. 34, 2021, pp. 15032--15043.
+
+\bibitem{wilcoxon1945}
+F. Wilcoxon, ``Individual comparisons by ranking methods,'' \textit{Biometrics Bulletin}, vol. 1, no. 6, pp. 80--83, 1945.
+
+\bibitem{holm1979}
+S. Holm, ``A simple sequentially rejective multiple test procedure,'' \textit{Scandinavian J. Statistics}, vol. 6, no. 2, pp. 65--70, 1979.
+
+\end{thebibliography}
+
+\end{document}
